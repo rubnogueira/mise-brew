@@ -1,0 +1,1 @@
+winget "PowerToys", interactive: true

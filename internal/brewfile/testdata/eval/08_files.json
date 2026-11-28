@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "kind": "brew",
+      "name": "dir"
+    },
+    {
+      "kind": "brew",
+      "name": "exists"
+    },
+    {
+      "kind": "brew",
+      "name": "home"
+    },
+    {
+      "kind": "brew",
+      "name": "from-local"
+    },
+    {
+      "kind": "brew",
+      "name": "c"
+    },
+    {
+      "kind": "brew",
+      "name": ".gz"
+    }
+  ]
+}

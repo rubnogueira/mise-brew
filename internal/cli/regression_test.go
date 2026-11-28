@@ -21,7 +21,6 @@ import (
 // twice, and an empty second read made cleanup remove every package.
 func TestStdinBrewfileReadOnce(t *testing.T) {
 	fbSandbox(t)
-	t.Setenv("MISEBREW_BUNDLE_NO_RUBY", "1")
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -46,26 +45,15 @@ func TestStdinBrewfileReadOnce(t *testing.T) {
 	}
 }
 
-// When Ruby cannot evaluate a Brewfile, the fallback parse must not be
-// trusted by destructive cleanup.
-func TestRubyFailureMarksIncomplete(t *testing.T) {
+// A Brewfile that raises is an error, as in Homebrew, not a partial parse
+// that later commands could act on.
+func TestBrewfileRaiseIsAnError(t *testing.T) {
 	fbSandbox(t)
-	for _, r := range []string{"/usr/bin/ruby", "/opt/homebrew/bin/ruby", "/usr/local/bin/ruby"} {
-		if paths.FileExists(r) {
-			t.Setenv("MISEBREW_RUBY", r)
-			break
-		}
-	}
-	if brewfile.FindRuby() == "" {
-		t.Skip("no usable ruby")
-	}
 	bf := filepath.Join(t.TempDir(), "Brewfile")
 	testutil.Write(t, bf, "brew \"jq\"\nraise \"boom\"\n")
 	o := parseArgs([]string{"--file=" + bf}, nil, nil)
-	var incomplete bool
-	lcCapture(t, func() { _, incomplete = readBrewfile(o) })
-	if !incomplete {
-		t.Error("Brewfile that Ruby failed on was not marked incomplete")
+	if code := fbExpectExit(t, func() { readBrewfile(o) }); code != 1 {
+		t.Errorf("exit = %d, want 1", code)
 	}
 }
 

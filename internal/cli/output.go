@@ -18,6 +18,7 @@ import (
 	"github.com/rubnogueira/mise-brew/internal/homebrew"
 	"github.com/rubnogueira/mise-brew/internal/mise"
 	"github.com/rubnogueira/mise-brew/internal/paths"
+	"github.com/rubnogueira/mise-brew/internal/phase"
 	"github.com/rubnogueira/mise-brew/internal/ui"
 )
 
@@ -43,6 +44,36 @@ type miseRun struct {
 	timings  map[string]time.Duration
 	poured   []string // name/version of kegs poured
 	planned  [][3]string
+	steps    map[string]miseStep // HOMEBREW_PHASE_TIMINGS: each package's current step
+}
+
+type miseStep struct {
+	phase string
+	start time.Time
+}
+
+// misePhases maps mise's per-package progress steps to Homebrew's phases.
+var misePhases = map[string]string{"download": "curl_body", "checksum": "checksum", "extract": "pour",
+	"relocate": "pour", "link": "link"}
+
+// step records the step a package's line ends (and starts the next one).
+func (r *miseRun) step(name, rest string) {
+	if !phase.Enabled() {
+		return
+	}
+	if r.steps == nil {
+		r.steps = map[string]miseStep{}
+	}
+	if cur, ok := r.steps[name]; ok {
+		phase.Record(cur.phase, cur.start, name)
+		delete(r.steps, name)
+	}
+	word := strings.Fields(rest + " ")
+	if len(word) > 0 {
+		if ph, ok := misePhases[word[0]]; ok {
+			r.steps[name] = miseStep{ph, time.Now()}
+		}
+	}
 }
 
 func rawOutput() bool {
@@ -69,6 +100,7 @@ func runMiseBrewStyle(r *miseRun, args ...string) int {
 	cmd.Stdout, cmd.Stderr = pw, pw
 	r.start = time.Now()
 	r.timings = map[string]time.Duration{}
+	defer phase.Begin("mise", strings.Join(args, " "))()
 	if err := cmd.Start(); err != nil {
 		ui.Onoe("failed to run mise: %v", err)
 		return 1
@@ -129,6 +161,7 @@ func (r *miseRun) translate(line string, pkgStart map[string]time.Time) {
 		return
 	}
 	mgr, name, rest := m[1], m[2], strings.TrimSpace(m[3])
+	r.step(name, rest)
 	if _, ok := pkgStart[name]; !ok {
 		pkgStart[name] = r.last
 		if pkgStart[name].IsZero() {
@@ -166,10 +199,10 @@ func (r *miseRun) translate(line string, pkgStart map[string]time.Time) {
 			r.poured = append(r.poured, homebrew.BaseName(name)+"/"+ver)
 			if !ui.Quiet {
 				n, size := homebrew.DiskUsage(keg)
-				fmt.Printf("🍺  %s: %s, %s\n", keg, ui.Plural(n, "file"), ui.HumanSize(size))
+				fmt.Printf("%s%s: %s, %s\n", ui.Badge(), keg, ui.Plural(n, "file"), ui.HumanSize(size))
 			}
 		} else if !ui.Quiet {
-			fmt.Printf("🍺  %s was successfully installed!\n", name)
+			fmt.Printf("%s%s was successfully installed!\n", ui.Badge(), name)
 		}
 	case rest == "checksum" || rest == "extract" || rest == "relocate" || rest == "link" || strings.HasPrefix(rest, "extract "):
 		// progress steps Homebrew does not print

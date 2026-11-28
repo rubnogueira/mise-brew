@@ -110,6 +110,96 @@ type CaskOps struct {
 	token     string
 	stagedDir string
 	failed    bool
+	stash     *Stash // when set, artifacts are moved aside instead of deleted
+}
+
+// Stash keeps the artifacts a reinstall's uninstall step removed, moved to
+// hidden siblings (same directory, so the same filesystem), until the
+// reinstall either succeeds (Discard) or fails (Restore).
+type Stash struct {
+	items []stashItem
+}
+
+type stashItem struct{ orig, saved string }
+
+func stashName(p string) string {
+	return filepath.Join(filepath.Dir(p), "."+filepath.Base(p)+".mise-brew-reinstall")
+}
+
+// save moves p aside; false means p must be removed the normal way.
+func (s *Stash) save(o *CaskOps, p string) bool {
+	saved := stashName(p)
+	if _, err := os.Lstat(saved); err == nil {
+		if o.removeAll(saved) != nil {
+			return false
+		}
+	}
+	err := os.Rename(p, saved)
+	if err != nil && MayEscalate(p) {
+		err = o.run(true, "/bin/mv", "--", p, saved)
+	}
+	if err != nil {
+		ui.Odebug("could not move %s aside: %v", p, err)
+		return false
+	}
+	s.items = append(s.items, stashItem{p, saved})
+	return true
+}
+
+// Restore moves the stashed artifacts back, newest first. An artifact whose
+// place was taken in the meantime is left in its stash and reported.
+func (s *Stash) Restore() {
+	if s == nil {
+		return
+	}
+	o := &CaskOps{}
+	for i := len(s.items) - 1; i >= 0; i-- {
+		it := s.items[i]
+		if _, err := os.Lstat(it.orig); err == nil {
+			ui.Opoo("%s was reinstalled in the meantime; the previous copy is at %s", it.orig, it.saved)
+			continue
+		}
+		err := os.Rename(it.saved, it.orig)
+		if err != nil && MayEscalate(it.orig) {
+			err = o.run(true, "/bin/mv", "--", it.saved, it.orig)
+		}
+		if err != nil {
+			ui.Onoe("could not restore %s from %s: %v", it.orig, it.saved, err)
+			continue
+		}
+		ui.Ohai("Restored '%s'", it.orig)
+	}
+	s.items = nil
+}
+
+// Discard deletes the stashed artifacts.
+func (s *Stash) Discard() {
+	if s == nil {
+		return
+	}
+	o := &CaskOps{}
+	for _, it := range s.items {
+		if err := o.removeAll(it.saved); err != nil {
+			ui.Opoo("could not remove %s: %v", it.saved, err)
+		}
+	}
+	s.items = nil
+}
+
+// Len is how many artifacts are stashed.
+func (s *Stash) Len() int {
+	if s == nil {
+		return 0
+	}
+	return len(s.items)
+}
+
+// remove deletes p, or moves it into the stash when there is one.
+func (o *CaskOps) remove(p string) error {
+	if o.stash != nil && o.stash.save(o, p) {
+		return nil
+	}
+	return o.removeAll(p)
 }
 
 func (o *CaskOps) say(format string, a ...any) {
@@ -638,6 +728,21 @@ func (o *CaskOps) runStanzas(stanzas []map[string]json.RawMessage) {
 // NativeUninstallCask removes a cask the way `brew uninstall --cask` does:
 // uninstall stanza, the artifacts mise recorded, then the Caskroom entry.
 func NativeUninstallCask(token string, zap, dry bool) error {
+	return nativeUninstallCask(token, zap, dry, nil)
+}
+
+// UninstallCaskForReinstall is NativeUninstallCask, but the artifacts it
+// removes (apps, fonts, binaries, `delete` paths, ...) are moved aside so the
+// caller can put them back with Stash.Restore if the reinstall fails, or
+// drop them with Stash.Discard once it succeeded. Script, launchctl, pkgutil
+// and trash steps cannot be undone this way.
+func UninstallCaskForReinstall(token string, zap bool) (*Stash, error) {
+	st := &Stash{}
+	err := nativeUninstallCask(token, zap, false, st)
+	return st, err
+}
+
+func nativeUninstallCask(token string, zap, dry bool, stash *Stash) error {
 	room := filepath.Join(paths.Caskroom(), token)
 	if !homebrew.ValidName(token) || filepath.Dir(filepath.Clean(room)) != paths.Caskroom() {
 		return fmt.Errorf("refusing to uninstall %q: not a Caskroom entry", token)
@@ -645,7 +750,7 @@ func NativeUninstallCask(token string, zap, dry bool) error {
 	c := homebrew.LookupCask(token)
 	version := homebrew.CurrentCaskVersion(token)
 	staged := filepath.Join(room, version)
-	o := &CaskOps{Dry: dry, token: token, stagedDir: staged}
+	o := &CaskOps{Dry: dry, token: token, stagedDir: staged, stash: stash}
 	if !dry {
 		ui.Ohai("Uninstalling Cask %s", token)
 	}
@@ -686,7 +791,7 @@ func NativeUninstallCask(token string, zap, dry bool) error {
 		if err := o.removeAll(room); err != nil {
 			return err
 		}
-		fmt.Printf("🍺  %s was successfully uninstalled!\n", token)
+		fmt.Printf("%s%s was successfully uninstalled!\n", ui.Badge(), token)
 	}
 	if o.failed {
 		return fmt.Errorf("some files of %s could not be removed", token)
@@ -738,7 +843,7 @@ func (o *CaskOps) RemoveArtifacts(kind string, ps []string) {
 		if o.Dry {
 			continue
 		}
-		if err := o.removeAll(p); err != nil {
+		if err := o.remove(p); err != nil {
 			ui.Onoe("could not remove %s: %v", p, err)
 			o.failed = true
 		}

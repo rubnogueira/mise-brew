@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"github.com/rubnogueira/mise-brew/internal/phase"
 	"strings"
 
 	"github.com/rubnogueira/mise-brew/internal/ui"
@@ -36,6 +37,7 @@ var commonShort = map[string]string{
 var currentCmd string
 
 func parseArgs(args []string, valueFlagList []string, short map[string]string) Opts {
+	defer phase.Begin("cli_parse", currentCmd)()
 	o := Opts{flags: map[string]string{}}
 	takesValue := map[string]bool{}
 	for _, f := range append(valueFlagList, valueFlags(currentCmd)...) {

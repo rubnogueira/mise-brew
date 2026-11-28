@@ -24,6 +24,19 @@ jobs:
       - run: go test -race ./...
       - run: go build -o bin/brew ./cmd/brew && bin/brew --version
 
+  # Real source builds (no Ruby on PATH), their `brew test` and linkage, in a
+  # throwaway prefix: on macOS this exercises the install-name fix-up.
+  source-builds:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: test/source-builds.sh
+
   cross-compile:
     runs-on: ubuntu-latest
     steps:
@@ -41,3 +54,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+
+  # Homebrew's own RSpec files and Ruby code (at the commit in
+  # test/homebrew/HOMEBREW_REF) run against mise-brew's Go code. Ruby is
+  # needed for this check only.
+  homebrew-conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - run: test/homebrew/run.sh

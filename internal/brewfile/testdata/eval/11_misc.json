@@ -1,0 +1,124 @@
+{
+  "entries": [
+    {
+      "kind": "brew",
+      "name": "lam"
+    },
+    {
+      "kind": "brew",
+      "name": "sq9"
+    },
+    {
+      "kind": "brew",
+      "name": "pq"
+    },
+    {
+      "kind": "brew",
+      "name": "one1"
+    },
+    {
+      "kind": "brew",
+      "name": "two2"
+    },
+    {
+      "kind": "brew",
+      "name": "one-1"
+    },
+    {
+      "kind": "brew",
+      "name": "two-2"
+    },
+    {
+      "kind": "brew",
+      "name": "[1, 2, 3]"
+    },
+    {
+      "kind": "brew",
+      "name": "2"
+    },
+    {
+      "kind": "brew",
+      "name": "[1, 2, 3]"
+    },
+    {
+      "kind": "brew",
+      "name": "a"
+    },
+    {
+      "kind": "brew",
+      "name": "6"
+    },
+    {
+      "kind": "brew",
+      "name": "16"
+    },
+    {
+      "kind": "brew",
+      "name": "[2, 4, 6, 8, 10]"
+    },
+    {
+      "kind": "brew",
+      "name": "[[1, 3], [2, 4]]"
+    },
+    {
+      "kind": "brew",
+      "name": "{a: 1}"
+    },
+    {
+      "kind": "brew",
+      "name": "[]"
+    },
+    {
+      "kind": "brew",
+      "name": "false"
+    },
+    {
+      "kind": "brew",
+      "name": "orx"
+    },
+    {
+      "kind": "brew",
+      "name": "set!"
+    },
+    {
+      "kind": "brew",
+      "name": "ma"
+    },
+    {
+      "kind": "brew",
+      "name": "mb"
+    },
+    {
+      "kind": "brew",
+      "name": "w1"
+    },
+    {
+      "kind": "brew",
+      "name": "w3"
+    },
+    {
+      "kind": "brew",
+      "name": "until5"
+    },
+    {
+      "kind": "brew",
+      "name": "br1"
+    },
+    {
+      "kind": "brew",
+      "name": "br2"
+    },
+    {
+      "kind": "brew",
+      "name": "neg53-421024"
+    },
+    {
+      "kind": "brew",
+      "name": "2"
+    },
+    {
+      "kind": "brew",
+      "name": "3.14"
+    }
+  ]
+}

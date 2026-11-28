@@ -1,0 +1,24 @@
+{
+  "entries": [
+    {
+      "kind": "brew",
+      "name": "linux"
+    },
+    {
+      "kind": "brew",
+      "name": "htop"
+    },
+    {
+      "kind": "brew",
+      "name": "mid"
+    },
+    {
+      "kind": "brew",
+      "name": "is-string"
+    },
+    {
+      "kind": "brew",
+      "name": "case-yes"
+    }
+  ]
+}

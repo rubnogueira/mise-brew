@@ -1,0 +1,4 @@
+{
+  "entries": null,
+  "error": "Invalid Brewfile: undefined method 'whatever' for an instance of Homebrew::Bundle::Dsl (NoMethodError) (12_unknown.rb:2)"
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/BurntSushi/toml"
+	"github.com/rubnogueira/mise-brew/internal/phase"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +26,10 @@ const RecursionEnv = "MISEBREW_ACTIVE"
 func MiseCmd(args ...string) *exec.Cmd {
 	cmd := exec.Command(paths.MiseBin(), args...)
 	cmd.Env = append(os.Environ(), RecursionEnv+"=1")
+	// mise pours into the prefix mise-brew reads (MISEBREW_PREFIX)
+	if _, set := os.LookupEnv("MISE_SYSTEM_BREW_PREFIX"); !set && os.Getenv("MISEBREW_PREFIX") != "" {
+		cmd.Env = append(cmd.Env, "MISE_SYSTEM_BREW_PREFIX="+paths.BrewPrefix())
+	}
 	if e := miseEnv(); e != "" {
 		cmd.Env = append(cmd.Env, "MISE_ENV="+e)
 	}
@@ -58,7 +63,9 @@ func RunMise(args ...string) int {
 	}
 	cmd := MiseCmd(args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	done := phase.Begin("mise", strings.Join(args, " "))
 	err := cmd.Run()
+	done()
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		return ee.ExitCode()
@@ -75,7 +82,9 @@ func MiseOutput(args ...string) ([]byte, error) {
 	cmd := MiseCmd(args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
+	done := phase.Begin("mise", strings.Join(args, " "))
 	out, err := cmd.Output()
+	done()
 	if err != nil && stderr.Len() > 0 {
 		return out, fmt.Errorf("%v: %s", err, strings.TrimSpace(stderr.String()))
 	}
@@ -84,6 +93,7 @@ func MiseOutput(args ...string) ([]byte, error) {
 
 func MiseCombined(args ...string) ([]byte, error) {
 	ui.Odebug("mise %s", strings.Join(args, " "))
+	defer phase.Begin("mise", strings.Join(args, " "))()
 	return MiseCmd(args...).CombinedOutput()
 }
 

@@ -1,0 +1,8 @@
+brew "dir" if __dir__ == File.dirname(File.expand_path(__FILE__))
+brew "exists" if File.exist?(__FILE__)
+brew "noexist" if File.exist?("/definitely/not/here")
+brew "home" if Dir.exist?(Dir.home)
+local = File.join(__dir__, "local.rb.inc")
+instance_eval(File.read(local)) if File.exist?(local)
+brew File.basename("/a/b/c.txt", ".txt")
+brew File.extname("x.tar.gz")

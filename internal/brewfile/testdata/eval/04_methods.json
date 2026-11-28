@@ -1,0 +1,45 @@
+{
+  "entries": [
+    {
+      "kind": "brew",
+      "name": "a",
+      "options": {
+        "link": false
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "b",
+      "options": {
+        "link": false
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "c",
+      "options": {
+        "link": true
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "d"
+    },
+    {
+      "kind": "brew",
+      "name": "git"
+    },
+    {
+      "kind": "brew",
+      "name": "gh"
+    },
+    {
+      "kind": "brew",
+      "name": "e1"
+    },
+    {
+      "kind": "brew",
+      "name": "g1"
+    }
+  ]
+}

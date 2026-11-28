@@ -49,6 +49,7 @@ func fakeTap(t *testing.T, tap string, files map[string]string) {
 	}
 	b, _ := json.Marshal(ti)
 	testutil.Write(t, filepath.Join(paths.MiseBrewCacheDir(), "taps", owner, repo+".json"), string(b))
+	delete(homebrew.TapIndexCache, strings.ToLower(tap)) // an earlier test's index of the same tap
 }
 
 // captureRun runs a brew command and returns its stdout and exit code.
@@ -330,6 +331,129 @@ func TestParseTapPlatformBlocks(t *testing.T) { // findings 14b, 14c
 		if f.Desc != "A tool" || f.Versions.Stable != "1.2.3" {
 			t.Errorf("%s: desc/version %q %q", c.tag, f.Desc, f.Versions.Stable)
 		}
+	}
+}
+
+// Tap formulae are evaluated with the Formula DSL: computed URLs, Ruby
+// conditions and methods come out as Homebrew would describe them.
+func TestTapFormulaEvaluated(t *testing.T) {
+	fakeTap(t, "acme/tools", map[string]string{
+		"Formula/calc.rb": `class Calc < Formula
+  desc "Calculator"
+  homepage "https://example.com/calc"
+  version "2.4.1"
+  url "https://example.com/calc/#{version.major_minor}/calc-#{version}.tar.gz"
+  sha256 "4444444444444444444444444444444444444444444444444444444444444444"
+  license any_of: ["MIT", "Apache-2.0"]
+
+  depends_on "pkgconf" => :build
+  depends_on "gmp"
+  depends_on "readline" if OS.linux?
+  uses_from_macos "zlib"
+
+  on_linux do
+    depends_on "libbsd"
+  end
+
+  keg_only :provided_by_macos
+
+  def caveats
+    "Run #{opt_bin}/calc --setup once."
+  end
+
+  service do
+    run [opt_bin/"calcd", "--port", "8080"]
+    keep_alive true
+  end
+end
+`,
+	})
+	for _, c := range []struct{ tag, deps string }{
+		{"arm64_sonoma", "gmp"},
+		{"x86_64_linux", "gmp,readline,libbsd"},
+	} {
+		t.Setenv("MISEBREW_BOTTLE_TAG", c.tag)
+		delete(homebrew.TapFormulaCache, "acme/tools/calc")
+		f := homebrew.LookupTapFormula("acme/tools/calc")
+		if f == nil {
+			t.Fatalf("%s: formula not found", c.tag)
+		}
+		if f.URLs.Stable.URL != "https://example.com/calc/2.4/calc-2.4.1.tar.gz" || f.License != "MIT OR Apache-2.0" {
+			t.Errorf("%s: url=%q license=%q", c.tag, f.URLs.Stable.URL, f.License)
+		}
+		if got := strings.Join(f.Dependencies, ","); got != c.deps || strings.Join(f.BuildDependencies, ",") != "pkgconf" {
+			t.Errorf("%s: deps=%s build=%v", c.tag, got, f.BuildDependencies)
+		}
+		if f.Caveats == nil || *f.Caveats != "Run $HOMEBREW_PREFIX/opt/calc/bin/calc --setup once." {
+			t.Errorf("%s: caveats=%v", c.tag, f.Caveats)
+		}
+		if !strings.Contains(string(f.Service), `"run":["$HOMEBREW_PREFIX/opt/calc/bin/calcd","--port","8080"]`) {
+			t.Errorf("%s: service=%s", c.tag, f.Service)
+		}
+		if f.FullName != "acme/tools/calc" || !f.KegOnly == (c.tag == "arm64_sonoma") {
+			t.Errorf("%s: full_name=%q keg_only=%v", c.tag, f.FullName, f.KegOnly)
+		}
+	}
+}
+
+// Tap casks are evaluated with the Cask DSL, so every artifact Homebrew
+// would record (uninstall, zap, pkg, binaries built from appdir) is there.
+func TestTapCaskEvaluated(t *testing.T) {
+	fakeTap(t, "acme/tools", map[string]string{
+		"Casks/widget.rb": `cask "widget" do
+  arch arm: "arm64", intel: "x64"
+  version "3.2.1,45"
+  sha256 arm: "AAAA", intel: "BBBB"
+
+  url "https://example.com/widget-#{version.csv.first}-#{arch}.dmg"
+  name "Widget"
+  desc "Widgets"
+  homepage "https://example.com/widget"
+
+  depends_on macos: :sonoma
+
+  app "Widget.app"
+  binary "#{appdir}/Widget.app/Contents/MacOS/widget"
+  pkg "WidgetHelper.pkg"
+
+  uninstall quit: "com.example.widget", pkgutil: "com.example.widget.helper"
+  zap trash: ["~/Library/Preferences/com.example.widget.plist", "~/Library/Caches/com.example.widget"]
+
+  caveats do
+    path_environment_variable "/opt/widget/bin"
+  end
+end
+`,
+	})
+	t.Setenv("MISEBREW_BOTTLE_TAG", "arm64_sonoma")
+	c := homebrew.LookupTapCask("acme/tools/widget")
+	if c == nil {
+		t.Fatal("cask not found")
+	}
+	if c.URL != "https://example.com/widget-3.2.1-arm64.dmg" || c.SHA256 != "aaaa" || c.Version != "3.2.1,45" {
+		t.Errorf("url=%q sha=%q version=%q", c.URL, c.SHA256, c.Version)
+	}
+	var kinds []string
+	for _, a := range c.Artifacts {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(a, &m); err != nil {
+			t.Fatal(err)
+		}
+		for k := range m {
+			if k != "target" {
+				kinds = append(kinds, k)
+			}
+		}
+	}
+	if got := strings.Join(kinds, ","); got != "uninstall,pkg,app,binary,zap" {
+		t.Errorf("artifacts %s", got)
+	}
+	if !strings.Contains(string(c.Artifacts[3]), `"$APPDIR/Widget.app/Contents/MacOS/widget"`) ||
+		!strings.Contains(string(c.Artifacts[4]), "com.example.widget.plist") {
+		t.Errorf("binary/zap: %s %s", c.Artifacts[3], c.Artifacts[4])
+	}
+	if c.Caveats == nil || !strings.Contains(*c.Caveats, "export PATH=/opt/widget/bin:") {
+		t.Errorf("caveats %v", c.Caveats)
 	}
 }
 

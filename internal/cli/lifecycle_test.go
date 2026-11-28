@@ -439,3 +439,110 @@ func TestLinkDryRunListsTargets(t *testing.T) {
 		t.Error("dry run linked something")
 	}
 }
+
+// Pins are written into the mise config so mise's own apply/upgrade skip them.
+func TestPinRecordsVersionInMiseConfig(t *testing.T) {
+	lcSandbox(t)
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("MISE_CONFIG_DIR", filepath.Join(home, ".config", "mise"))
+	cfg := filepath.Join(home, "mise.toml")
+	orig := "[bootstrap.packages]\n\"brew:foo\" = \"latest\"\n\"brew:bar\" = \"latest\"\n"
+	testutil.Write(t, cfg, orig)
+	t.Setenv("MISEBREW_CONFIG", cfg)
+	testutil.MakeKeg(t, "foo", "1.2_1")
+	if _, _, err := homebrew.LinkKeg("foo", "1.2_1", false, false); err != nil {
+		t.Fatal(err)
+	}
+	lcCapture(t, func() { cmdPin([]string{"foo"}) })
+	if !homebrew.IsPinned("foo") {
+		t.Fatal("foo not pinned")
+	}
+	if b, _ := os.ReadFile(cfg); !strings.Contains(string(b), "\"brew:foo\" = \"1.2_1\"\n\"brew:bar\" = \"latest\"") {
+		t.Fatalf("config after pin:\n%s", b)
+	}
+	lcCapture(t, func() { cmdUnpin([]string{"foo"}) })
+	if homebrew.IsPinned("foo") {
+		t.Fatal("foo still pinned")
+	}
+	if b, _ := os.ReadFile(cfg); string(b) != orig {
+		t.Fatalf("config after unpin:\n%s", b)
+	}
+}
+
+// --adopt declares the cask with mise's `adopt = true` before applying it.
+func TestInstallCaskAdoptDeclaresAdopt(t *testing.T) {
+	lcSandbox(t)
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("MISE_CONFIG_DIR", filepath.Join(home, ".config", "mise"))
+	cfg := filepath.Join(home, "mise.toml")
+	testutil.Write(t, cfg, "[bootstrap.packages]\n")
+	t.Setenv("MISEBREW_CONFIG", cfg)
+	c := &homebrew.Cask{Token: "adoptme", FullToken: "adoptme"}
+	homebrew.CaskCache["adoptme"] = c
+	t.Cleanup(func() { delete(homebrew.CaskCache, "adoptme") })
+	// the stub declares the cask the way `use --no-install` would
+	calls := lcStubMise(t, `case "$*" in *--no-install*) printf '"brew-cask:adoptme" = "latest"\n' >> '`+cfg+`';; esac`)
+	lcCapture(t, func() { lcCatchExit(func() { cmdInstall([]string{"--cask", "--adopt", "adoptme"}) }) })
+	b, _ := os.ReadFile(calls)
+	if !strings.Contains(string(b), "--no-install brew-cask:adoptme") || !strings.Contains(string(b), "bootstrap packages apply -y brew-cask:adoptme") {
+		t.Errorf("mise calls:\n%s", b)
+	}
+	if b, _ := os.ReadFile(cfg); !strings.Contains(string(b), `"brew-cask:adoptme" = { adopt = true }`) {
+		t.Errorf("config:\n%s", b)
+	}
+}
+
+// A failed `reinstall --cask` puts the app bundle back, not only the Caskroom.
+func TestReinstallCaskFailureRestoresApp(t *testing.T) {
+	lcSandbox(t)
+	apps := t.TempDir()
+	app := filepath.Join(apps, "Foo.app")
+	testutil.Write(t, filepath.Join(app, "Contents", "Info.plist"), "plist")
+	room := filepath.Join(paths.Caskroom(), "foo", "1.0")
+	testutil.Write(t, filepath.Join(room, ".mise-cask.toml"), "version = \"1.0\"\napps = ['"+app+"']\n")
+	homebrew.CaskCache["foo"] = &homebrew.Cask{Token: "foo", FullToken: "foo"}
+	t.Cleanup(func() { delete(homebrew.CaskCache, "foo") })
+	lcStubMise(t, "exit 4")
+	var code int
+	out := lcCapture(t, func() { code = lcCatchExit(func() { reinstallCask("foo", "foo", false, nil, false) }) })
+	if code != 4 {
+		t.Errorf("exit=%d, want mise's 4\n%s", code, out)
+	}
+	if b, err := os.ReadFile(filepath.Join(app, "Contents", "Info.plist")); err != nil || string(b) != "plist" {
+		t.Errorf("app not restored: %v\n%s", err, out)
+	}
+	if !homebrew.IsCaskInstalled("foo") {
+		t.Error("Caskroom entry not restored")
+	}
+	if ents, _ := os.ReadDir(apps); len(ents) != 1 {
+		t.Errorf("leftovers in app dir: %v", ents)
+	}
+}
+
+// A successful reinstall drops the stashed copy.
+func TestReinstallCaskSuccessDiscardsStash(t *testing.T) {
+	lcSandbox(t)
+	apps := t.TempDir()
+	app := filepath.Join(apps, "Foo.app")
+	testutil.Write(t, filepath.Join(app, "x"), "old")
+	room := filepath.Join(paths.Caskroom(), "foo", "1.0")
+	rec := "version = \"1.0\"\napps = ['" + app + "']\n"
+	testutil.Write(t, filepath.Join(room, ".mise-cask.toml"), rec)
+	homebrew.CaskCache["foo"] = &homebrew.Cask{Token: "foo", FullToken: "foo"}
+	t.Cleanup(func() { delete(homebrew.CaskCache, "foo") })
+	// the stub "installs" the cask again
+	lcStubMise(t, "mkdir -p '"+app+"' '"+room+"' && echo new > '"+app+"/x' && printf '%s' \""+strings.ReplaceAll(rec, "\n", "\\n")+"\" > '"+room+"/.mise-cask.toml'")
+	var code int
+	out := lcCapture(t, func() { code = lcCatchExit(func() { reinstallCask("foo", "foo", false, nil, false) }) })
+	if code != 0 {
+		t.Fatalf("exit=%d\n%s", code, out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(app, "x")); strings.TrimSpace(string(b)) != "new" {
+		t.Errorf("app = %q", b)
+	}
+	if ents, _ := os.ReadDir(apps); len(ents) != 1 {
+		t.Errorf("stash left behind: %v", ents)
+	}
+}

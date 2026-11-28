@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -195,4 +196,63 @@ func PadRight(s string, n int) string {
 		return s + strings.Repeat(" ", n-l)
 	}
 	return s
+}
+
+// Badge is what Homebrew puts before an install summary: HOMEBREW_INSTALL_BADGE
+// (🍺 by default) and two spaces, or nothing with HOMEBREW_NO_EMOJI.
+func Badge() string {
+	if EnvSet("HOMEBREW_NO_EMOJI") {
+		return ""
+	}
+	if b := os.Getenv("HOMEBREW_INSTALL_BADGE"); b != "" {
+		return b + "  "
+	}
+	return "🍺  "
+}
+
+// PrettyDuration is Homebrew's pretty_duration: "1 minute 5 seconds",
+// minutes only past five minutes, hours and minutes past an hour.
+func PrettyDuration(d time.Duration) string {
+	seconds := int(d.Seconds())
+	hideSeconds := seconds > 300
+	minutes, seconds := seconds/60, seconds%60
+	hours, minutes := minutes/60, minutes%60
+	var parts []string
+	if hours > 0 {
+		parts = append(parts, Plural(hours, "hour"))
+		if minutes > 0 {
+			parts = append(parts, Plural(minutes, "minute"))
+		}
+		return strings.Join(parts, " ")
+	}
+	if minutes > 0 {
+		parts = append(parts, Plural(minutes, "minute"))
+		if hideSeconds || seconds == 0 {
+			return strings.Join(parts, " ")
+		}
+	}
+	return strings.Join(append(parts, Plural(seconds, "second")), " ")
+}
+
+// EnvSet is Homebrew's boolean environment check: set, and not one of
+// false, no, off, nil or 0.
+func EnvSet(name string) bool {
+	switch strings.ToLower(os.Getenv(name)) {
+	case "", "false", "no", "off", "nil", "0":
+		return false
+	}
+	return true
+}
+
+// failed is Homebrew.failed: the command goes on but exits 1.
+var failed bool
+
+// SetFailed marks the command as failed (Homebrew.failed = true).
+func SetFailed() { failed = true }
+
+// ExitIfFailed exits 1 when SetFailed was called.
+func ExitIfFailed() {
+	if failed {
+		Exit(1)
+	}
 }

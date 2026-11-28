@@ -185,3 +185,17 @@ func RequirementText(name string, version *string) (string, bool) {
 	_, err := exec.LookPath(name)
 	return name, err == nil
 }
+
+// CurrentMacOSMajor is this Mac's major macOS version (0 off macOS).
+func CurrentMacOSMajor() int { return currentMacOSMajor() }
+
+// MacosPrettyName is "Big Sur" for 11, "Tahoe" for 26.
+func MacosPrettyName(major int) string {
+	words := strings.Split(MacosCodename(major), "_")
+	for i, w := range words {
+		if w != "" {
+			words[i] = strings.ToUpper(w[:1]) + w[1:]
+		}
+	}
+	return strings.Join(words, " ")
+}
