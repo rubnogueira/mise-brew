@@ -53,7 +53,11 @@ func TestSandboxWrites(t *testing.T) {
 	s, root := newTestSandbox(t)
 	allowed, denied := filepath.Join(root, "allowed"), filepath.Join(root, "denied")
 	_ = os.MkdirAll(denied, 0o755)
-	s.AllowWritePath(allowed) // created for the run when missing
+	if runtime.GOOS == "darwin" {
+		// Seatbelt only filters paths; Linux creates a missing one to bind it
+		_ = os.MkdirAll(allowed, 0o755)
+	}
+	s.AllowWritePath(allowed)
 	out, err := run(t, s, `echo ok > "`+allowed+`/f" && echo tmp > "$TMPDIR/t" && cat "$TMPDIR/t" && test -t 1 && echo tty`)
 	if err != nil || out != "tmp\ntty\n" {
 		t.Fatalf("allowed writes: %q, %v", out, err)

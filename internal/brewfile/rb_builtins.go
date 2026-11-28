@@ -3801,6 +3801,13 @@ func (in *rbInterp) classMethod(c *rbClass, name string, args []rbValue, blk *rb
 			return &rbVersion{stripPatch(hostMacOSVersion())}, true
 		case "full_version":
 			return &rbVersion{hostMacOSVersion()}, true
+		case "preferred_perl_version":
+			// os/mac.rb: the system Perl that Sonoma and later ship
+			major, _, _ := strings.Cut(hostMacOSVersion(), ".")
+			if n, err := strconv.Atoi(major); err == nil && n >= 14 {
+				return "5.34", true
+			}
+			return "5.30", true
 		}
 	case "Hardware", "Hardware::CPU":
 		switch name {

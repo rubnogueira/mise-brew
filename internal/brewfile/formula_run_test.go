@@ -478,7 +478,13 @@ func TestRunFormulaStdlib(t *testing.T) {
   end
 end
 `
-	if l, err := net.Listen("unix", filepath.Join(root, "probe.sock")); err != nil {
+	// probe at a path as long as the test's own socket (testpath is
+	// root/tmp/libs-test-NNNNNNNNNN): macOS caps socket paths at 104 bytes
+	probeDir := filepath.Join(root, "tmp", "libs-test-0000000000")
+	_ = os.MkdirAll(probeDir, 0o755)
+	l, err := net.Listen("unix", filepath.Join(probeDir, "s.sock"))
+	_ = os.RemoveAll(probeDir)
+	if err != nil {
 		t.Logf("UNIX sockets are not permitted here: %v", err)
 		i, j := strings.Index(src, "    # UNIXSocket (UNIX_BEGIN)"), strings.Index(src, "    # UNIX_END\n")
 		src = src[:i] + src[j:]

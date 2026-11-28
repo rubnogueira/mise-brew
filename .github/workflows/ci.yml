@@ -36,6 +36,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
       - run: test/source-builds.sh
+      - name: Show the build logs
+        if: failure()
+        run: |
+          for f in ~/Library/Logs/Homebrew/*/* ~/.cache/Homebrew/Logs/*/*; do
+            [ -f "$f" ] || continue
+            echo "::group::$f"; tail -n 300 "$f"; echo "::endgroup::"
+          done
 
   cross-compile:
     runs-on: ubuntu-latest
