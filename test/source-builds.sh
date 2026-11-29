@@ -41,6 +41,10 @@ step "jq links to the prefix's oniguruma, by its opt path"
 jq_bin=$MISEBREW_PREFIX/opt/jq/bin/jq
 if [[ $(uname) == Darwin ]]; then
   otool -L "$jq_bin"
+  # what jq names libonig by is the install ID mise gave the poured bottle;
+  # put both in the job's annotations, which outlive the log's tail
+  onig_id=$(otool -D "$MISEBREW_PREFIX/opt/oniguruma/lib/libonig.dylib" | tail -1)
+  echo "::notice title=jq linkage::bin/jq: $(otool -L "$jq_bin" | tail -n +2 | awk '{print $1}' | tr '\n' ' ')| libonig ID: $onig_id"
   otool -L "$jq_bin" | grep -q "$MISEBREW_PREFIX/opt/oniguruma/lib/libonig"
   # Keg#fix_dynamic_linkage keeps absolute names outside the build directory,
   # so bin/jq names libjq by the Cellar path libtool linked it with
