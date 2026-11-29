@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/rubnogueira/mise-brew/internal/phase"
 	"io"
 	"io/fs"
 	"net/http"
@@ -68,22 +69,47 @@ func sourceFor(name string, o Opts) sourceRef {
 
 // localSource downloads the Ruby file into mise-brew's cache and returns its path.
 func localSource(src sourceRef) string {
-	p := filepath.Join(paths.MiseBrewCacheDir(), "sources", src.owner, src.repo, src.path)
+	p, err := fetchSourceFile(src)
+	if err != nil {
+		ui.Odie("%v", err)
+	}
+	return p
+}
+
+// sourceTree is where a tap's files are mirrored in the cache.
+func sourceTree(src sourceRef) string {
+	return filepath.Join(paths.MiseBrewCacheDir(), "sources", src.owner, src.repo)
+}
+
+// fetchSourceFile downloads one file of a tap (src.path) into its mirror.
+func fetchSourceFile(src sourceRef) (string, error) {
+	// a local tap (Library/Taps) is read in place
+	if strings.HasPrefix(src.repo, "homebrew-") && src.ref == "" {
+		tap := strings.ToLower(src.owner + "/" + strings.TrimPrefix(src.repo, "homebrew-"))
+		if homebrew.IsLocalTap(tap) {
+			p := filepath.Join(homebrew.LocalTapPath(tap), filepath.FromSlash(src.path))
+			if !paths.FileExists(p) {
+				return "", fmt.Errorf("%s does not exist", p)
+			}
+			return p, nil
+		}
+	}
+	p := filepath.Join(sourceTree(src), filepath.FromSlash(src.path))
 	if fi, err := os.Stat(p); err == nil && time.Since(fi.ModTime()) < homebrew.TapTTL {
-		return p
+		return p, nil
 	}
 	body, err := homebrew.HttpGet(src.rawURL(), "")
 	if err != nil {
 		if paths.FileExists(p) {
-			return p
+			return p, nil
 		}
-		ui.Odie("could not fetch %s: %v", src.rawURL(), err)
+		return "", fmt.Errorf("could not fetch %s: %v", src.rawURL(), err)
 	}
 	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	if err := os.WriteFile(p, body, 0o644); err != nil {
-		ui.Odie("%v", err)
+		return "", err
 	}
-	return p
+	return p, nil
 }
 
 func cmdCat(args []string) {
@@ -281,6 +307,7 @@ func cmdLog(args []string) {
 // download fetches url to dst (via a unique temp file in the same directory,
 // so concurrent fetches cannot clobber each other), verifying sha256 when given.
 func download(url, dst, sha string, auth bool) (err error) {
+	defer phase.Begin("curl_body", url)()
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
@@ -334,6 +361,7 @@ func download(url, dst, sha string, auth bool) (err error) {
 }
 
 func fileSHA(p string) string {
+	defer phase.Begin("checksum", p)()
 	f, err := os.Open(p)
 	if err != nil {
 		return ""
@@ -399,9 +427,6 @@ func cmdFetch(args []string) {
 	if len(o.Pos) == 0 {
 		ui.Odie("Invalid usage: This command requires at least 1 formula or cask argument.")
 	}
-	if o.Has("HEAD") {
-		ui.Odie("--HEAD is not supported: mise installs Homebrew bottles.")
-	}
 	bottleTag, tagged := o.Val("bottle-tag")
 	if tagged {
 		if !homebrew.ValidName(bottleTag) {
@@ -429,9 +454,8 @@ func cmdFetch(args []string) {
 					failed = true
 					continue
 				}
-				if o.Has("build-from-source") || o.Has("build-bottle") {
-					p := filepath.Join(paths.MiseBrewCacheDir(), "downloads", f.Name+"--"+f.Versions.Stable+filepath.Ext(f.URLs.Stable.URL))
-					if !fetchOne(f.URLs.Stable.URL, p, f.URLs.Stable.Checksum, false, o.Has("force")) {
+				if o.Has("build-from-source") || o.Has("build-bottle") || o.Has("HEAD") {
+					if !fetchSources(f, o) {
 						failed = true
 					}
 					continue

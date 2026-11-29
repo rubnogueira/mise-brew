@@ -2,9 +2,11 @@ package homebrew
 
 import (
 	"encoding/json"
+	"github.com/rubnogueira/mise-brew/internal/phase"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,28 +61,34 @@ type Formula struct {
 		Name     string   `json:"name"`
 		Version  *string  `json:"version"`
 		Contexts []string `json:"contexts"`
+		Specs    []string `json:"specs"`
 	} `json:"requirements"`
-	UsesFromMacosBounds     []map[string]string `json:"uses_from_macos_bounds"`
-	PostInstallDefined      bool                `json:"post_install_defined"`
-	KegOnly                 bool                `json:"keg_only"`
-	KegOnlyReason           json.RawMessage     `json:"keg_only_reason"`
-	BuildDependencies       []string            `json:"build_dependencies"`
-	Dependencies            []string            `json:"dependencies"`
-	TestDependencies        []string            `json:"test_dependencies"`
-	RecommendedDependencies []string            `json:"recommended_dependencies"`
-	OptionalDependencies    []string            `json:"optional_dependencies"`
-	UsesFromMacos           []json.RawMessage   `json:"uses_from_macos"`
-	ConflictsWith           []string            `json:"conflicts_with"`
-	ConflictsWithReasons    []string            `json:"conflicts_with_reasons"`
-	Caveats                 *string             `json:"caveats"`
-	Deprecated              bool                `json:"deprecated"`
-	DeprecationReason       *string             `json:"deprecation_reason"`
-	Disabled                bool                `json:"disabled"`
-	DisableReason           *string             `json:"disable_reason"`
-	Service                 json.RawMessage     `json:"service"`
-	TapGitHead              string              `json:"tap_git_head"`
-	RubySourcePath          string              `json:"ruby_source_path"`
-	Executables             []string            `json:"executables"`
+	UsesFromMacosBounds []map[string]string `json:"uses_from_macos_bounds"`
+	PostInstallDefined  bool                `json:"post_install_defined"`
+	KegOnly             bool                `json:"keg_only"`
+	KegOnlyReason       json.RawMessage     `json:"keg_only_reason"`
+	HeadDependencies    *struct {
+		BuildDependencies []string `json:"build_dependencies"`
+		Dependencies      []string `json:"dependencies"`
+		TestDependencies  []string `json:"test_dependencies"`
+	} `json:"head_dependencies"`
+	BuildDependencies       []string          `json:"build_dependencies"`
+	Dependencies            []string          `json:"dependencies"`
+	TestDependencies        []string          `json:"test_dependencies"`
+	RecommendedDependencies []string          `json:"recommended_dependencies"`
+	OptionalDependencies    []string          `json:"optional_dependencies"`
+	UsesFromMacos           []json.RawMessage `json:"uses_from_macos"`
+	ConflictsWith           []string          `json:"conflicts_with"`
+	ConflictsWithReasons    []string          `json:"conflicts_with_reasons"`
+	Caveats                 *string           `json:"caveats"`
+	Deprecated              bool              `json:"deprecated"`
+	DeprecationReason       *string           `json:"deprecation_reason"`
+	Disabled                bool              `json:"disabled"`
+	DisableReason           *string           `json:"disable_reason"`
+	Service                 json.RawMessage   `json:"service"`
+	TapGitHead              string            `json:"tap_git_head"`
+	RubySourcePath          string            `json:"ruby_source_path"`
+	Executables             []string          `json:"executables"`
 }
 
 // Cask mirrors the cask API fields mise-brew uses.
@@ -157,6 +165,8 @@ func (s *ApiSource) loadIndex() {
 		return
 	}
 	s.indexOK = true // attempted
+	s.fetchIfMissing()
+	defer phase.Begin("api_metadata_load", s.Kind)()
 	data, err := os.ReadFile(s.IndexPath())
 	if err != nil {
 		return
@@ -231,6 +241,8 @@ func (s *ApiSource) loadAll() {
 		return
 	}
 	s.loaded = true
+	s.fetchIfMissing()
+	defer phase.Begin("api_metadata_load", s.Kind)()
 	s.byName = map[string]int{}
 	data, err := os.ReadFile(s.JsonPath())
 	if err != nil {
@@ -281,7 +293,32 @@ func (s *ApiSource) Names() []string {
 	return names
 }
 
+// FetchAPIHook downloads the API files (through mise) when they are missing,
+// as Homebrew::API fetches them on demand.
+var FetchAPIHook func()
+
+var apiFetchAttempted bool
+
+// fetchIfMissing runs FetchAPIHook (once per process) when this source's
+// file does not exist.
+func (s *ApiSource) fetchIfMissing() {
+	if s.Available() || FetchAPIHook == nil || apiFetchAttempted {
+		return
+	}
+	// mise only downloads the cask API on macOS
+	if s.Kind == "cask" && runtime.GOOS != "darwin" {
+		return
+	}
+	apiFetchAttempted = true
+	FetchAPIHook()
+}
+
 func EnsureAPI() {
+	if !FormulaAPI.Available() && !CaskAPI.Available() && FetchAPIHook != nil && !apiFetchAttempted {
+		apiFetchAttempted = true
+		FetchAPIHook()
+		FormulaAPI, CaskAPI = &ApiSource{Kind: "formula"}, &ApiSource{Kind: "cask"}
+	}
 	if !FormulaAPI.Available() && !CaskAPI.Available() {
 		ui.Odie("mise has not downloaded the Homebrew API yet. Run `brew update` first.")
 	}
@@ -313,6 +350,7 @@ func LookupFormula(name string) *Formula {
 	if f, ok := FormulaCache[name]; ok {
 		return f
 	}
+	defer phase.Begin("formula_inflation", name)()
 	var f *Formula
 	if raw, ok := FormulaAPI.Raw(name); ok {
 		f = &Formula{}

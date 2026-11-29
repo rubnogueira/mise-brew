@@ -1,0 +1,126 @@
+{
+  "entries": [
+    {
+      "kind": "brew",
+      "name": "multi",
+      "options": {
+        "link": false,
+        "restart_service": "always"
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "args",
+      "options": {
+        "args": [
+          "with-foo",
+          "with-bar"
+        ]
+      }
+    },
+    {
+      "kind": "cask",
+      "name": "trailing",
+      "options": {
+        "args": {
+          "appdir": "~/Apps"
+        },
+        "full_name": "trailing"
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "x"
+    },
+    {
+      "kind": "brew",
+      "name": "y"
+    },
+    {
+      "kind": "brew",
+      "name": "z"
+    },
+    {
+      "kind": "brew",
+      "name": "then"
+    },
+    {
+      "kind": "brew",
+      "name": "oneline"
+    },
+    {
+      "kind": "brew",
+      "name": "unless-body"
+    },
+    {
+      "kind": "brew",
+      "name": "ifexpr-l"
+    },
+    {
+      "kind": "brew",
+      "name": "safe-nil"
+    },
+    {
+      "kind": "brew",
+      "name": "q-sym"
+    },
+    {
+      "kind": "brew",
+      "name": "ab"
+    },
+    {
+      "kind": "brew",
+      "name": "continued"
+    },
+    {
+      "kind": "brew",
+      "name": "dowhile3"
+    },
+    {
+      "kind": "brew",
+      "name": "kb"
+    },
+    {
+      "kind": "brew",
+      "name": "nested-[1, 5]"
+    },
+    {
+      "kind": "brew",
+      "name": "p-2"
+    },
+    {
+      "kind": "brew",
+      "name": "semi"
+    },
+    {
+      "kind": "brew",
+      "name": "colon"
+    },
+    {
+      "kind": "brew",
+      "name": "10-30"
+    },
+    {
+      "kind": "brew",
+      "name": "neg5"
+    },
+    {
+      "kind": "brew",
+      "name": "kw",
+      "options": {
+        "link": true
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "label-str",
+      "options": {
+        "restart_service": "changed"
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "last"
+    }
+  ]
+}

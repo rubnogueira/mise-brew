@@ -1,0 +1,80 @@
+{
+  "entries": [
+    {
+      "kind": "brew",
+      "name": "h1",
+      "options": {
+        "link": false
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "h2",
+      "options": {
+        "link": false,
+        "restart_service": true
+      }
+    },
+    {
+      "kind": "cask",
+      "name": "c1",
+      "options": {
+        "args": {},
+        "full_name": "c1",
+        "greedy": true
+      }
+    },
+    {
+      "kind": "cask",
+      "name": "c2",
+      "options": {
+        "args": {},
+        "full_name": "c2"
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "count-2"
+    },
+    {
+      "kind": "brew",
+      "name": "t1"
+    },
+    {
+      "kind": "brew",
+      "name": "t2"
+    },
+    {
+      "kind": "brew",
+      "name": "d1"
+    },
+    {
+      "kind": "brew",
+      "name": "fallback"
+    },
+    {
+      "kind": "brew",
+      "name": "true"
+    },
+    {
+      "kind": "brew",
+      "name": "nested,tools"
+    },
+    {
+      "kind": "brew",
+      "name": "x",
+      "options": {
+        "args": {
+          "string-key": 1,
+          "sym": [
+            "a",
+            "b",
+            2.5,
+            null,
+            true
+          ]
+        }
+      }
+    }
+  ]
+}

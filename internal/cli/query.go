@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/rubnogueira/mise-brew/internal/phase"
 	"io"
 	"io/fs"
 	"net/http"
@@ -529,6 +530,10 @@ func formulaSourceURL(f *homebrew.Formula) string {
 	}
 	repo := "Homebrew/homebrew-core"
 	if !homebrew.FormulaFromCore(f) {
+		if homebrew.IsLocalTap(f.Tap) && !homebrew.IsLocalTapOnGitHub(f.Tap) {
+			// github_info: a tap without a remote shows the file's path
+			return filepath.Join(homebrew.LocalTapPath(f.Tap), filepath.FromSlash(f.RubySourcePath))
+		}
 		o, r := homebrew.TapRepo(f.Tap)
 		if o == "" {
 			return ""
@@ -1446,7 +1451,16 @@ func tapDepName(f *homebrew.Formula, d string) string {
 }
 
 // depInstalled reports whether a (possibly tap-qualified) dependency has a keg.
-func depInstalled(d string) bool { return homebrew.IsFormulaInstalled(homebrew.BaseName(d)) }
+// A dependency may be named by an alias ("python" for python@3.x).
+func depInstalled(d string) bool {
+	if homebrew.IsFormulaInstalled(homebrew.BaseName(d)) {
+		return true
+	}
+	if f := homebrew.LookupFormula(d); f != nil && f.Name != homebrew.BaseName(d) {
+		return homebrew.IsFormulaInstalled(f.Name)
+	}
+	return false
+}
 
 // sameDep reports whether declared dependency x refers to dep.
 func sameDep(f *homebrew.Formula, x, dep string) bool { return x == dep || tapDepName(f, x) == dep }
@@ -1462,6 +1476,7 @@ func containsDep(f *homebrew.Formula, xs []string, dep string) bool {
 
 // recursiveDeps returns deps in topological order (dependencies before dependents).
 func recursiveDeps(f *homebrew.Formula, flt depFilter) []string {
+	defer phase.Begin("dependency_resolution", f.Name)()
 	var order []string
 	root := homebrew.QualifiedFormulaName(f)
 	seen := map[string]bool{root: true}

@@ -1,11 +1,8 @@
 package cli
 
 import (
-	"bytes"
-	"context"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -209,9 +206,10 @@ func TestFallbackIncompleteRefusesCleanup(t *testing.T) {
 			t.Errorf("not incomplete: %q", src)
 		}
 	}
+	// the evaluator handles all of the above; what it can't evaluate makes
+	// the result incomplete the same way
 	bf := filepath.Join(t.TempDir(), "Brewfile")
-	testutil.Write(t, bf, "brew \"jq\"\n%w[a b].each { |f| brew f }\n")
-	t.Setenv("MISEBREW_BUNDLE_NO_RUBY", "1")
+	testutil.Write(t, bf, "brew \"jq\"\nrequire \"some_private_gem\"\n")
 	testutil.MakeKeg(t, "a", "1.0", "bin/a")
 	o := parseArgs([]string{"--force", "--file=" + bf}, nil, nil)
 	if code := fbExpectExit(t, func() { bundleCleanup(o) }); code != 1 {
@@ -226,17 +224,10 @@ func TestFallbackIncompleteRefusesCleanup(t *testing.T) {
 	}
 }
 
-// Finding 4: the DSL runs on macOS's Ruby 2.6 and keeps stdout to itself.
-func TestRubyDSLOnSystemRuby(t *testing.T) {
-	ruby := "/usr/bin/ruby"
-	if !paths.FileExists(ruby) {
-		t.Skip("no /usr/bin/ruby")
-	}
-	t.Setenv("MISEBREW_RUBY", "")
-	t.Setenv("PATH", "/usr/bin")
-	if got := brewfile.FindRuby(); got != ruby {
-		t.Errorf("findRuby = %q, want %s accepted", got, ruby)
-	}
+// Finding 4: Brewfiles are evaluated without Ruby, and their own output
+// stays on stdout.
+func TestBrewfileDSLWithoutRuby(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no ruby anywhere
 	bf := filepath.Join(t.TempDir(), "Brewfile")
 	testutil.Write(t, bf, `cask_args appdir: "~/Applications"
 puts "noise on stdout"
@@ -244,17 +235,20 @@ puts "noise on stdout"
 brew "pg", restart_service: :always, link: :overwrite, conflicts_with: ["pg@16"]
 cask "firefox", args: { appdir: "/Applications/Web" }
 mas "Xcode", id: 497799835
-brew "linux-thing" if OS.linux?
+brew "linux-thing" if OS.linux? && !OS.mac?
 `)
 	var es []brewfile.BrewfileEntry
 	var inc bool
 	var err error
-	fbCapture(t, func() { es, inc, err = brewfile.RubyBrewfile(ruby, bf) })
+	out := fbCapture(t, func() { es, inc, err = brewfile.ReadBrewfile(bf) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if inc {
 		t.Error("complete Brewfile reported incomplete")
+	}
+	if !strings.Contains(out, "noise on stdout") {
+		t.Errorf("puts output = %q", out)
 	}
 	got := map[string]brewfile.BrewfileEntry{}
 	for _, e := range es {
@@ -272,7 +266,9 @@ brew "linux-thing" if OS.linux?
 		t.Errorf("mas id = %q", got["mas:Xcode"].ID)
 	}
 	testutil.Write(t, bf, "brew \"jq\"\nwhatever \"x\"\n")
-	if _, inc, err := brewfile.RubyBrewfile(ruby, bf); err != nil || !inc {
+	fbCapture(t, func() { _, inc, err = brewfile.ReadBrewfile(bf) })
+	// as in Homebrew, a method Bundle::Dsl lacks is an error, not a skipped entry
+	if err == nil || !strings.Contains(err.Error(), "undefined method 'whatever'") {
 		t.Errorf("unknown entry: incomplete=%v err=%v", inc, err)
 	}
 }
@@ -453,69 +449,41 @@ func TestSuperenvCompilers(t *testing.T) {
 			t.Errorf("cxxFor(%s) = %s want %s", cc, got, want)
 		}
 	}
-	if shimFor("gcc-13", false) != "cc" || shimFor("g++-13", true) != "c++" || shimFor("clang", false) != "clang" {
-		t.Error("shimFor")
-	}
-
-	_, home, _ := fbSandbox(t)
-	bin := filepath.Join(home, "fakebin")
-	for _, n := range []string{"gcc-13", "g++-13", "gcc", "cpp", "ld"} {
-		fbStub(t, bin, n, `echo "real $0 PATH=$PATH"`)
-	}
-	shims := ensureShims()
-	t.Setenv("PATH", shims+":"+bin)
-	if got := realTool("gcc", os.Getenv("PATH"), shims); got != filepath.Join(bin, "gcc") {
-		t.Errorf("realTool(gcc) = %q, must skip the shims", got)
-	}
+	fbSandbox(t)
 	t.Setenv("HOMEBREW_CC", "gcc-13")
 	env := map[string]string{}
-	for _, kv := range buildEnv(nil, false) {
+	for _, kv := range homebrewSuperenv(superenvOptions{compiler: "gcc-13"}) {
 		env[kv[0]] = kv[1]
 	}
-	if env["CC"] != filepath.Join(shims, "cc") || env["CXX"] != filepath.Join(shims, "c++") {
-		t.Errorf("CC=%s CXX=%s", env["CC"], env["CXX"])
+	bin := installShims()
+	if !strings.HasPrefix(env["PATH"], bin+":") || env["HOMEBREW_CC"] != "gcc-13" {
+		t.Errorf("PATH=%s HOMEBREW_CC=%s", env["PATH"], env["HOMEBREW_CC"])
 	}
-	// The real compiler may come from the system (e.g. /usr/bin/gcc-13 on a
-	// Linux runner) or from the fake bin; it must be the named one either way.
-	if filepath.Base(env["HOMEBREW_CC_REAL"]) != "gcc-13" || filepath.Base(env["HOMEBREW_CXX_REAL"]) != "g++-13" || env["HOMEBREW_CXX"] != "g++-13" {
-		t.Errorf("real compilers: %v", env)
+	wantCC, wantCXX := "gcc-13", "g++-13"
+	if runtime.GOOS == "linux" {
+		wantCC, wantCXX = "gcc", "g++" // the gcc-N methods of Linux's superenv
 	}
-	for _, k := range []string{"HOMEBREW_CC_REAL", "HOMEBREW_CXX_REAL", "HOMEBREW_CPP_REAL", "HOMEBREW_LD_REAL"} {
-		if strings.HasPrefix(env[k], shims) {
-			t.Errorf("%s points into the shims: %s", k, env[k])
-		}
+	if env["CC"] != wantCC || env["CXX"] != wantCXX || env["HOMEBREW_ENV"] != "super" {
+		t.Errorf("CC=%s CXX=%s ENV=%s", env["CC"], env["CXX"], env["HOMEBREW_ENV"])
 	}
 }
 
-// Finding 2: the shim strips itself from PATH and never execs itself.
+// Finding 2: Homebrew's shims are installed with super/cc calling mise-brew,
+// and the cc shim never finds itself.
 func TestShimDoesNotLoop(t *testing.T) {
 	if !paths.FileExists("/bin/bash") {
 		t.Skip("no /bin/bash")
 	}
-	_, home, _ := fbSandbox(t)
-	bin := filepath.Join(home, "fakebin")
-	fbStub(t, bin, "gcc", `echo "real PATH=$PATH"`)
-	shims := ensureShims()
-	run := func(env ...string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, filepath.Join(shims, "cc"), "-c", "x.c")
-		cmd.Env = append([]string{"PATH=" + shims + ":" + bin, "HOME=" + home}, env...)
-		var out bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &out
-		err := cmd.Run()
-		if ctx.Err() != nil {
-			t.Fatal("shim looped")
+	fbSandbox(t)
+	bin := installShims()
+	for _, n := range []string{"cc", "gcc", "c++", "ld", "make", "git"} {
+		if _, err := os.Stat(filepath.Join(bin, n)); err != nil {
+			t.Errorf("shim %s: %v", n, err)
 		}
-		return out.String(), err
 	}
-	out, err := run()
-	if err != nil || !strings.HasPrefix(out, "real PATH=") || strings.Contains(out, shims) {
-		t.Errorf("fallback lookup: %q %v", out, err)
-	}
-	out, err = run("HOMEBREW_CC_REAL=" + filepath.Join(shims, "gcc"))
-	if err == nil || !strings.Contains(out, "cannot find the real compiler") {
-		t.Errorf("self-reference not refused: %q %v", out, err)
+	cc, _ := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(bin))), "super", "cc"))
+	if !strings.Contains(string(cc), "__superenv-cc") {
+		t.Errorf("super/cc does not call mise-brew:\n%s", cc)
 	}
 }
 

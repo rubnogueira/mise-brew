@@ -1,0 +1,24 @@
+{
+  "entries": [
+    {
+      "kind": "brew",
+      "name": "rescued-bad"
+    },
+    {
+      "kind": "brew",
+      "name": "keyerror"
+    },
+    {
+      "kind": "brew",
+      "name": "ensured"
+    },
+    {
+      "kind": "brew",
+      "name": "r42"
+    },
+    {
+      "kind": "brew",
+      "name": "caught-runtimeerror"
+    }
+  ]
+}

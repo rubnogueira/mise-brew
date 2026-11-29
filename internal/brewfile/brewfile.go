@@ -3,14 +3,11 @@ package brewfile
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 
@@ -122,126 +119,39 @@ func (e BrewfileEntry) OptStrings(k string) []string {
 
 // --- parsing ----------------------------------------------------------------
 
-// rubyDSL evaluates a Brewfile with Ruby, like Homebrew does, and writes JSON
-// to the file named by its second argument (stdout stays the Brewfile's own).
-// It must run on Ruby 2.6, the /usr/bin/ruby macOS ships: no endless methods.
-const rubyDSL = `# frozen_string_literal: true
-require "json"
-module OS
-  def self.mac?; RUBY_PLATFORM.include?("darwin"); end
-  def self.linux?; RUBY_PLATFORM.include?("linux"); end
-end
-module Hardware
-  module CPU
-    def self.arm?; RUBY_PLATFORM.match?(/arm64|aarch64/); end
-    def self.intel?; !arm?; end
-    def self.arch; arm? ? :arm64 : :x86_64; end
-  end
-end
-class MiseBrewBundleDSL
-  attr_reader :entries, :cask_arguments, :skipped
-  def initialize
-    @entries = []
-    @cask_arguments = {}
-    @skipped = 0
-  end
-  %w[tap brew cask mas vscode cursor whalebrew go cargo npm uv flatpak antigravity].each do |kind|
-    define_method(kind) do |name, *rest, **opts|
-      @entries << { kind: kind, name: name.to_s, args: rest.map(&:to_s), options: jsonable(opts) }
-    end
-  end
-  def cask_args(**opts)
-    @cask_arguments.merge!(jsonable(opts))
-  end
-  def jsonable(v)
-    case v
-    when Hash then v.each_with_object({}) { |(k, x), h| h[k.to_s] = jsonable(x) }
-    when Array then v.map { |x| jsonable(x) }
-    when Symbol then v.to_s
-    else v
-    end
-  end
-  def method_missing(name, *_args, **_opts)
-    @skipped += 1
-    warn "Warning: skipping unsupported Brewfile entry: #{name}"
-  end
-  def respond_to_missing?(*)
-    true
-  end
-end
-dsl = MiseBrewBundleDSL.new
-path = ARGV.fetch(0)
-dsl.instance_eval(path == "-" ? $stdin.read : File.read(path), path)
-File.write(ARGV.fetch(1), JSON.generate({ entries: dsl.entries, cask_args: dsl.cask_arguments, skipped: dsl.skipped }))
-`
-
 var BundleCaskArgs map[string]any
 
-func FindRuby() string {
-	if v := os.Getenv("MISEBREW_RUBY"); v != "" {
-		return v
-	}
-	if p, err := exec.LookPath("ruby"); err == nil {
-		// rubyDSL needs Ruby >= 2.6 (macOS's /usr/bin/ruby).
-		if out, err := exec.Command(p, "-e", "print((RUBY_VERSION.split('.').map(&:to_i) <=> [2, 6]) >= 0)").Output(); err == nil && string(out) == "true" {
-			return p
-		}
-	}
-	return ""
-}
-
-func parseBrewfileRuby(ruby, path string) ([]BrewfileEntry, error) {
-	entries, _, err := RubyBrewfile(ruby, path)
-	return entries, err
-}
-
-// RubyBrewfile evaluates the Brewfile with Ruby; incomplete reports entries
-// the DSL didn't understand and skipped.
-func RubyBrewfile(ruby, path string) (entries []BrewfileEntry, incomplete bool, err error) {
-	dir, err := os.MkdirTemp("", "mise-brew-bundle-")
-	if err != nil {
-		return nil, false, err
-	}
-	defer os.RemoveAll(dir)
-	shim := filepath.Join(dir, "dsl.rb")
-	if err := os.WriteFile(shim, []byte(rubyDSL), 0o644); err != nil {
-		return nil, false, err
-	}
-	outFile := filepath.Join(dir, "out.json")
-	abs := path
-	if path != "-" {
-		abs, _ = filepath.Abs(path)
-	}
-	cmd := exec.Command(ruby, "--disable-gems", shim, abs, outFile)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+// ReadBrewfile evaluates the Brewfile at path ("-" reads stdin) the way
+// `brew bundle` does, with mise-brew's built-in Ruby subset (see rb_*.go), so
+// no Ruby is needed. incomplete reports that part of it was outside that
+// subset (each such part is warned about); such a result must not drive a
+// destructive command. A Brewfile that raises, as Homebrew would report it,
+// is an error.
+func ReadBrewfile(path string) (entries []BrewfileEntry, incomplete bool, err error) {
+	var data []byte
+	display := path
 	if path == "-" {
-		cmd.Stdin = bytes.NewReader(StdinBrewfile())
-	}
-	if path != "-" {
-		cmd.Dir = filepath.Dir(abs)
-	}
-	if err := cmd.Run(); err != nil {
-		return nil, false, fmt.Errorf("evaluating %s: %v", path, err)
-	}
-	out, err := os.ReadFile(outFile)
-	if err != nil {
-		return nil, false, fmt.Errorf("evaluating %s: %v", path, err)
-	}
-	var res struct {
-		Entries  []BrewfileEntry `json:"entries"`
-		CaskArgs map[string]any  `json:"cask_args"`
-		Skipped  int             `json:"skipped"`
-	}
-	dec := json.NewDecoder(strings.NewReader(string(out)))
-	dec.UseNumber() // keep App Store IDs exact
-	if err := dec.Decode(&res); err != nil {
+		data, display = StdinBrewfile(), "stdin"
+	} else if data, err = os.ReadFile(path); err != nil {
 		return nil, false, err
 	}
-	BundleCaskArgs = res.CaskArgs
-	for i := range res.Entries {
-		normalizeEntry(&res.Entries[i])
+	return evalBrewfileData(data, path, display)
+}
+
+func evalBrewfileData(data []byte, path, display string) ([]BrewfileEntry, bool, error) {
+	entries, caskArgs, incomplete, err := EvalBrewfile(data, path, display)
+	var se *UnsupportedSyntaxError
+	if errors.As(err, &se) {
+		ui.Opoo("%s:%d: can't parse this Brewfile without Ruby (%s); reading it line by line instead", display, se.Line, se.Msg)
+		BundleCaskArgs = nil
+		entries, _ := ParseBrewfileFallback(bytes.NewReader(data), display)
+		return entries, true, nil
 	}
-	return res.Entries, res.Skipped > 0, nil
+	if err != nil {
+		return nil, true, err
+	}
+	BundleCaskArgs = caskArgs
+	return entries, incomplete, nil
 }
 
 func normalizeEntry(e *BrewfileEntry) {
@@ -290,10 +200,6 @@ func StripRubyComment(l string) string {
 	}
 	return l
 }
-
-// hostOS and hostArch are the platform Brewfile conditions are evaluated for
-// (variables so tests can pin them).
-var hostOS, hostArch = runtime.GOOS, runtime.GOARCH
 
 func evalCond(c string) (bool, bool) {
 	c = strings.TrimSpace(c)
@@ -408,13 +314,19 @@ func brewfileLines(r io.Reader) []brewfileLine {
 	return out
 }
 
-// parseBrewfile is the fallback parser used when Ruby is unavailable.
+// parseBrewfile evaluates a Brewfile read from r.
 func parseBrewfile(r io.Reader, name string) []BrewfileEntry {
-	entries, _ := ParseBrewfileFallback(r, name)
+	data, _ := io.ReadAll(r)
+	entries, _, err := evalBrewfileData(data, name, name)
+	if err != nil {
+		ui.Onoe("%v", err)
+	}
 	return entries
 }
 
-// ParseBrewfileFallback parses the common Brewfile subset without Ruby.
+// ParseBrewfileFallback is the line-based reader used for Brewfiles the
+// evaluator can't parse: it understands entries, `if`/`unless` on platform
+// checks and modifiers, nothing else.
 // incomplete reports that something couldn't be understood (skipped lines,
 // unevaluable conditions or blocks), so the entries may not be the full set.
 func ParseBrewfileFallback(r io.Reader, name string) (out []BrewfileEntry, incomplete bool) {
@@ -546,18 +458,48 @@ func StdinBrewfile() []byte {
 
 // --- keys -------------------------------------------------------------------
 
+// ToolKey is the mise tool a go, cargo, npm or uv entry installs. As
+// `brew bundle` does, cargo `source: "URL?branch=main"` installs from that git
+// repository (mise's `cargo:URL@branch:main`) and uv `source:` installs that
+// requirement (`uv tool install SOURCE`) instead of the package name.
 func ToolKey(e BrewfileEntry) string {
 	switch e.Kind {
 	case "go":
 		return "go:" + e.Name
 	case "cargo":
+		if src := e.OptString("source"); src != "" {
+			url, sel, _ := strings.Cut(src, "?")
+			if k, v, ok := strings.Cut(sel, "="); ok && v != "" {
+				return "cargo:" + url + "@" + k + ":" + v
+			}
+			return "cargo:" + url
+		}
 		return "cargo:" + e.Name
 	case "npm":
 		return "npm:" + e.Name
 	case "uv":
+		if src := e.OptString("source"); src != "" {
+			return "pipx:" + src
+		}
 		return "pipx:" + e.Name
 	}
 	return ""
+}
+
+// ToolOptions are the `mise use --tool-option` values ToolKey's tool needs:
+// uv `with:` requirements become uv's --with arguments.
+func ToolOptions(e BrewfileEntry) []string {
+	if e.Kind != "uv" {
+		return nil
+	}
+	var args []string
+	for _, r := range e.OptStrings("with") {
+		args = append(args, "--with", r)
+	}
+	if len(args) == 0 {
+		return nil
+	}
+	return []string{"uvx_args=" + strings.Join(args, " ")}
 }
 
 func PackageKey(e BrewfileEntry) string {
@@ -571,7 +513,10 @@ func PackageKey(e BrewfileEntry) string {
 			return "mas:" + e.ID
 		}
 	case "flatpak":
-		return "flatpak:" + e.Name
+		// mise installs from flathub; other remotes are added with flatpak
+		if r := e.OptString("remote"); (r == "" || r == "flathub") && e.OptString("url") == "" {
+			return "flatpak:" + e.Name
+		}
 	}
 	return ""
 }

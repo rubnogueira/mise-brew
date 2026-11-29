@@ -1,0 +1,108 @@
+{
+  "entries": [
+    {
+      "kind": "tap",
+      "name": "homebrew/bundle",
+      "options": {
+        "clone_target": null
+      }
+    },
+    {
+      "kind": "tap",
+      "name": "acme/tools",
+      "args": [
+        "https://example.com/acme/tools.git"
+      ],
+      "options": {
+        "clone_target": "https://example.com/acme/tools.git"
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "jq"
+    },
+    {
+      "kind": "brew",
+      "name": "wget"
+    },
+    {
+      "kind": "brew",
+      "name": "postgresql@17",
+      "options": {
+        "conflicts_with": [
+          "postgresql@16"
+        ],
+        "link": false,
+        "restart_service": "changed"
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "mysql",
+      "options": {
+        "args": [
+          "with-foo"
+        ],
+        "start_service": true
+      }
+    },
+    {
+      "kind": "cask",
+      "name": "firefox",
+      "options": {
+        "args": {
+          "appdir": "/Applications/Web",
+          "require_sha": true
+        },
+        "full_name": "firefox"
+      }
+    },
+    {
+      "kind": "cask",
+      "name": "x",
+      "options": {
+        "args": {},
+        "full_name": "x",
+        "greedy": true
+      }
+    },
+    {
+      "kind": "mas",
+      "name": "Xcode",
+      "options": {
+        "id": 497799835
+      }
+    },
+    {
+      "kind": "vscode",
+      "name": "golang.go"
+    },
+    {
+      "kind": "cargo",
+      "name": "ripgrep"
+    },
+    {
+      "kind": "go",
+      "name": "github.com/x/y"
+    },
+    {
+      "kind": "npm",
+      "name": "prettier"
+    },
+    {
+      "kind": "uv",
+      "name": "ruff"
+    },
+    {
+      "kind": "flatpak",
+      "name": "org.gimp.GIMP",
+      "options": {
+        "remote": "flathub"
+      }
+    }
+  ],
+  "cask_args": {
+    "appdir": "~/Applications",
+    "require_sha": true
+  }
+}

@@ -1,0 +1,112 @@
+{
+  "entries": [
+    {
+      "kind": "brew",
+      "name": "jq"
+    },
+    {
+      "kind": "brew",
+      "name": "wget"
+    },
+    {
+      "kind": "brew",
+      "name": "curl"
+    },
+    {
+      "kind": "brew",
+      "name": "a-tool",
+      "options": {
+        "link": true
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "b-tool",
+      "options": {
+        "link": true
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "x0"
+    },
+    {
+      "kind": "brew",
+      "name": "y1"
+    },
+    {
+      "kind": "brew",
+      "name": "fx",
+      "options": {
+        "restart_service": "changed"
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "fy",
+      "options": {
+        "restart_service": "always"
+      }
+    },
+    {
+      "kind": "cask",
+      "name": "one",
+      "options": {
+        "args": {},
+        "full_name": "one"
+      }
+    },
+    {
+      "kind": "cask",
+      "name": "two",
+      "options": {
+        "args": {},
+        "full_name": "two"
+      }
+    },
+    {
+      "kind": "brew",
+      "name": "t0"
+    },
+    {
+      "kind": "brew",
+      "name": "t1"
+    },
+    {
+      "kind": "brew",
+      "name": "t2"
+    },
+    {
+      "kind": "brew",
+      "name": "r1"
+    },
+    {
+      "kind": "brew",
+      "name": "r2"
+    },
+    {
+      "kind": "brew",
+      "name": "f1"
+    },
+    {
+      "kind": "brew",
+      "name": "f2"
+    },
+    {
+      "kind": "brew",
+      "name": "l4"
+    },
+    {
+      "kind": "brew",
+      "name": "l3"
+    },
+    {
+      "kind": "brew",
+      "name": "l2"
+    },
+    {
+      "kind": "brew",
+      "name": "l1"
+    }
+  ]
+}

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -18,26 +18,24 @@ import (
 	"github.com/rubnogueira/mise-brew/internal/homebrew"
 	"github.com/rubnogueira/mise-brew/internal/mise"
 	"github.com/rubnogueira/mise-brew/internal/paths"
+	"github.com/rubnogueira/mise-brew/internal/sandbox"
 	"github.com/rubnogueira/mise-brew/internal/ui"
 )
 
-func brewfilePath(o Opts) string {
-	if f, ok := o.Val("file"); ok && f != "" {
-		return f
+func brewfilePath(o Opts) string { return bundleFilePath(o, false) }
+
+// bundleFilePath resolves the Brewfile like Homebrew's Bundle::Brewfile.path.
+// --file=- comes back as "-" (stdin, or stdout for dump).
+func bundleFilePath(o Opts, dashWritesToStdout bool) string {
+	f, _ := o.Val("file")
+	p, err := brewfile.Path(brewfile.PathOptions{File: f, Global: o.Has("global"), DashWritesToStdout: dashWritesToStdout})
+	if err != nil {
+		ui.Odie("%v", err)
 	}
-	if o.Has("global") {
-		if f := os.Getenv("HOMEBREW_BUNDLE_FILE_GLOBAL"); f != "" {
-			return f
-		}
-		if x := os.Getenv("XDG_CONFIG_HOME"); x != "" && paths.FileExists(filepath.Join(x, "homebrew", "Brewfile")) {
-			return filepath.Join(x, "homebrew", "Brewfile")
-		}
-		return filepath.Join(paths.HomeDir(), ".Brewfile")
+	if f == "-" && (p == "/dev/stdin" || p == "/dev/stdout") {
+		return "-"
 	}
-	if f := os.Getenv("HOMEBREW_BUNDLE_FILE"); f != "" {
-		return f
-	}
-	return "Brewfile"
+	return p
 }
 
 // readBrewfile parses the Brewfile. incomplete reports that some of it was
@@ -47,33 +45,19 @@ func readBrewfile(o Opts) (entries []brewfile.BrewfileEntry, incomplete bool) {
 	if p != "-" && !paths.FileExists(p) {
 		ui.Odie("No Brewfile found: %s", p)
 	}
-	rubyFailed := false
-	if ruby := brewfile.FindRuby(); ruby != "" && os.Getenv("MISEBREW_BUNDLE_NO_RUBY") == "" {
-		entries, incomplete, err := brewfile.RubyBrewfile(ruby, p)
-		if err == nil {
-			return entries, incomplete
-		}
-		ui.Opoo("%v; falling back to the built-in Brewfile parser", err)
-		// Ruby could not evaluate it, so the fallback parse is a best effort:
-		// never let a destructive cleanup trust it.
-		rubyFailed = true
-	}
-	if p == "-" {
-		entries, incomplete := brewfile.ParseBrewfileFallback(bytes.NewReader(brewfile.StdinBrewfile()), "stdin")
-		return entries, incomplete || rubyFailed
-	}
-	f, err := os.Open(p)
+	entries, incomplete, err := brewfile.ReadBrewfile(p)
 	if err != nil {
-		ui.Odie("No Brewfile found: %s", p)
+		if os.IsNotExist(err) {
+			ui.Odie("No Brewfile found: %s", p)
+		}
+		ui.Odie("%v", err)
 	}
-	defer f.Close()
-	entries, incomplete = brewfile.ParseBrewfileFallback(f, p)
-	return entries, incomplete || rubyFailed
+	return entries, incomplete
 }
 
 // refuseIncomplete stops a cleanup that would act on a partially parsed Brewfile.
 func refuseIncomplete(what string) {
-	ui.Odie("Refusing to run `brew bundle %s`: parts of the Brewfile could not be evaluated (see the warnings above), so packages it declares could be removed.\nInstall Ruby >= 2.6 (or set MISEBREW_RUBY) so the Brewfile can be evaluated in full, or simplify it.", what)
+	ui.Odie("Refusing to run `brew bundle %s`: parts of the Brewfile could not be evaluated (see the warnings above), so packages it declares could be removed.\nSimplify those parts of the Brewfile so it can be evaluated in full.", what)
 }
 
 func editorCLI(e brewfile.BrewfileEntry) string {
@@ -165,6 +149,9 @@ func bundleInstall(o Opts) {
 		refuseIncomplete("install --cleanup")
 	}
 	dry := o.Has("dry-run")
+	if !dry {
+		applyBundleTrust(entries)
+	}
 	files := mise.ConfigFiles()
 	taps := homebrew.ConfiguredTaps()
 	for _, e := range entries {
@@ -211,24 +198,54 @@ func bundleInstall(o Opts) {
 		globalAppdir = homebrew.ExpandUserPath(fmt.Sprint(v))
 	}
 	var tools, upgrades []string
+	var withArgs [][]string // `brew install` runs for entries with args:
+	var pins []pinnedRef
 	for _, e := range entries {
-		if e.Kind == "brew" {
+		if e.Kind == "brew" && homebrew.ResolveInstalledFormula(e.Name) == "" {
+			// Bundle::Brew#install_formula!: args: are `brew install` flags
+			// (build-from-source, HEAD, …), used when it isn't installed yet
 			if a := e.OptStrings("args"); len(a) > 0 {
-				ui.Opoo("brew \"%s\": args %v need a source build and were ignored (mise installs bottles).", e.Name, a)
+				cmd := []string{"install", "--formula", e.Name}
+				for _, arg := range a {
+					cmd = append(cmd, "--"+arg)
+				}
+				if l, ok := e.OptBool("link"); ok && !l {
+					cmd = append(cmd, "--skip-link")
+				}
+				withArgs = append(withArgs, cmd)
+				continue
+			}
+		}
+		if k := brewfile.PackageKey(e); e.Kind == "brew" && k != "" && mise.IsDeclared(k, files) {
+			if f := homebrew.LookupFormula(e.Name); f != nil {
+				if v, installed := declaredPin(k, f, files); v != "" {
+					if !installed {
+						pins = append(pins, pinnedRef{pkgRef{kind: "formula", name: e.Name, f: f}, v})
+					}
+					continue // mise would pour the current version instead
+				}
 			}
 		}
 		k := brewfile.PackageKey(e)
 		if k == "" {
 			if tk := brewfile.ToolKey(e); tk != "" {
+				for _, opt := range brewfile.ToolOptions(e) {
+					tools = append(tools, "--tool-option", opt)
+				}
 				tools = append(tools, tk)
 			}
 			continue
 		}
-		appdir := globalAppdir
+		// A cask's args are the cask_args declared before it merged with its
+		// own args: (as Bundle::Dsl#cask records them); only the line-by-line
+		// fallback parser leaves them out.
+		appdir := ""
 		if m, ok := e.Options["args"].(map[string]any); ok && e.Kind == "cask" {
 			if v, ok := m["appdir"]; ok {
 				appdir = homebrew.ExpandUserPath(fmt.Sprint(v))
 			}
+		} else if e.Kind == "cask" {
+			appdir = globalAppdir
 		}
 		g := groups[appdir]
 		if g == nil {
@@ -285,6 +302,22 @@ func bundleInstall(o Opts) {
 		runKeys(g.env, []string{"bootstrap", "packages", "apply", "-y"}, g.apply)
 	}
 	runKeys(nil, []string{"bootstrap", "packages", "upgrade", "-y"}, upgrades)
+	for _, p := range pins {
+		if dry {
+			fmt.Printf("==> Would build %s %s (pinned) from source\n", homebrew.QualifiedFormulaName(p.ref.f), p.version)
+		} else if !installPinned(p.ref.f, p.version, buildOptions{}) {
+			ui.Exit(1)
+		}
+	}
+	for _, a := range withArgs {
+		if dry {
+			fmt.Printf("==> Would run: brew %s\n", strings.Join(a, " "))
+			continue
+		}
+		if code := runSelf(a...); code != 0 {
+			ui.Exit(code)
+		}
+	}
 	if len(tools) > 0 {
 		a := append([]string{"use"}, mise.ScopeArgs()...)
 		if dry {
@@ -294,8 +327,15 @@ func bundleInstall(o Opts) {
 			ui.Exit(code)
 		}
 	}
-	// Editor extensions and whalebrew images are installed by their own CLIs.
+	// Editor extensions, whalebrew images and the entries mise has no package
+	// manager for are installed by their own CLIs.
 	for _, e := range entries {
+		if handled, ok := installOwnCLIEntry(e, dry); handled {
+			if !ok {
+				ui.Exit(1)
+			}
+			continue
+		}
 		switch e.Kind {
 		case "vscode":
 			cli := editorCLI(e)
@@ -511,7 +551,7 @@ func bundleCheck(o Opts, report bool) bool {
 	return false
 }
 
-var bundleKindFlags = map[string]string{"formula": "brew", "formulae": "brew", "brews": "brew", "cask": "cask", "casks": "cask", "tap": "tap", "taps": "tap", "mas": "mas", "vscode": "vscode", "go": "go", "cargo": "cargo", "npm": "npm", "uv": "uv", "flatpak": "flatpak", "whalebrew": "whalebrew"}
+var bundleKindFlags = map[string]string{"formula": "brew", "formulae": "brew", "brews": "brew", "cask": "cask", "casks": "cask", "tap": "tap", "taps": "tap", "mas": "mas", "vscode": "vscode", "go": "go", "cargo": "cargo", "npm": "npm", "uv": "uv", "flatpak": "flatpak", "whalebrew": "whalebrew", "krew": "krew", "winget": "winget"}
 
 func bundleList(o Opts) {
 	entries, _ := readBrewfile(o)
@@ -623,7 +663,7 @@ func bundleDump(o Opts) {
 			fmt.Fprintf(&b, "flatpak %q\n", n)
 		}
 	}
-	path := brewfilePath(o)
+	path := bundleFilePath(o, true)
 	if path == "-" {
 		fmt.Print(b.String())
 		return
@@ -924,68 +964,302 @@ func bundleCleanup(o Opts) {
 }
 
 func bundleExec(o Opts, sub string, cmdArgs []string) {
+	sandboxPath, sandboxed := o.Val("sandbox")
+	if sandboxed && sandboxPath == "" {
+		ui.Odie("Invalid usage: `--sandbox` requires a writable path.")
+	}
+	if o.Has("deny-network") && !sandboxed {
+		ui.Odie("Invalid usage: `--deny-network` requires `--sandbox`.")
+	}
 	if o.Has("check") && !bundleCheck(o, false) {
 		bundleCheck(o, true)
 		ui.Exit(1)
 	}
+	oldEnv := map[string]string{}
+	for _, kv := range os.Environ() {
+		k, v, _ := strings.Cut(kv, "=")
+		oldEnv[k] = v
+	}
+	if sub != "env" && sub != "sh" && len(cmdArgs) == 0 {
+		ui.Odie("Invalid usage: No command to execute was specified!")
+	}
 	entries, _ := readBrewfile(o)
 	var formulae []string
+	var deps []envDep
 	for _, e := range entries {
 		if e.Kind == "brew" {
 			formulae = append(formulae, homebrew.BaseName(e.Name))
+			if f := homebrew.LookupFormula(e.Name); f != nil {
+				deps = append(deps, envDep{name: f.Name, kegOnly: f.KegOnly, version: f.Versions.Stable})
+			}
 		}
 	}
-	envPairs := buildEnv(formulae, false)
+	if os.Getenv("HOMEBREW_BUNDLE_EXEC_ALL_KEG_ONLY_DEPS") != "" {
+		os.Unsetenv("HOMEBREW_BUNDLE_EXEC_ALL_KEG_ONLY_DEPS")
+		for i := range deps {
+			deps[i].kegOnly = true
+		}
+	}
+	// Superenv#setup_build_environment with the Brewfile's formulae, then
+	// refurbish_args, as `brew bundle exec`
+	pairs := homebrewSuperenv(superenvOptions{deps: deps, compiler: selectCompiler(nil, nil, "", false)})
+	pairs = append(pairs, [2]string{"HOMEBREW_INSIDE_BUNDLE", "1"})
+	env := map[string]string{}
+	order := []string{}
+	set := func(k, v string) {
+		if _, ok := env[k]; !ok {
+			order = append(order, k)
+		}
+		env[k] = v
+	}
+	for _, kv := range os.Environ() {
+		k, v, _ := strings.Cut(kv, "=")
+		set(k, v)
+	}
+	if o.Has("no-secrets") {
+		for _, k := range order {
+			uk := strings.ToUpper(k)
+			if strings.Contains(uk, "TOKEN") || strings.Contains(uk, "SECRET") || strings.Contains(uk, "PASSWORD") ||
+				strings.HasSuffix(uk, "_KEY") || strings.Contains(uk, "COOKIE") || strings.Contains(uk, "PASSPHRASE") || strings.Contains(uk, "AUTH") {
+				delete(env, k)
+			}
+		}
+	}
+	for _, kv := range pairs {
+		set(kv[0], kv[1])
+	}
+	env["HOMEBREW_CCCFG"] += "O"
+	prepend := func(k, p string) {
+		if env[k] == "" {
+			set(k, p)
+		} else {
+			env[k] = p + ":" + env[k]
+		}
+	}
+	for _, d := range deps {
+		if d.name == "nodenv" || d.name == "pyenv" || d.name == "rbenv" {
+			root := os.Getenv("HOMEBREW_" + strings.ToUpper(d.name) + "_ROOT")
+			if root == "" {
+				root = filepath.Join(paths.HomeDir(), "."+d.name)
+			}
+			prepend("PATH", filepath.Join(root, "shims"))
+		}
+	}
+	if runtime.GOOS == "linux" && homebrew.IsFormulaInstalled("pkgconf") {
+		prepend("PATH", filepath.Join(paths.OptDir(), "pkgconf", "bin"))
+	}
+	if len(cmdArgs) > 0 && !strings.Contains(cmdArgs[0], "/") {
+		if p := lookPathIn(cmdArgs[0], env["PATH"]); p != "" {
+			prepend("PATH", filepath.Dir(p))
+		}
+	}
+	// formula versions pinned through HOMEBREW_BUNDLE_FORMULA_VERSION_<NAME>
+	versions := map[string]string{}
+	for k, v := range env {
+		if n, ok := strings.CutPrefix(k, "HOMEBREW_BUNDLE_FORMULA_VERSION_"); ok && n != "" {
+			delete(env, k)
+			versions[n] = v
+		}
+	}
+	for _, d := range deps {
+		envName := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(strings.ToUpper(d.name), "@", "AT"), "+", "X"), "-", "_")
+		v := versions[envName]
+		if v == "" {
+			continue
+		}
+		opt := regexp.MustCompile(`/opt/` + regexp.QuoteMeta(d.name) + `([/:$])`)
+		cellar := "/Cellar/" + d.name + "/" + v + "$1"
+		for k, val := range env {
+			if opt.MatchString(val) {
+				env[k] = opt.ReplaceAllString(val, cellar)
+			}
+		}
+	}
+	if hp := os.Getenv("PATH"); hp != "" {
+		env["PATH"] = env["PATH"] + ":" + hp // HOMEBREW_PATH
+	}
+	if len(cmdArgs) > 0 && !strings.Contains(cmdArgs[0], "/") && lookPathIn(cmdArgs[0], env["PATH"]) == "" {
+		ui.Odie("command was not found in your PATH: %s", cmdArgs[0])
+	}
+	for _, k := range []string{"HOMEBREW_TEMP", "TMPDIR", "HOMEBREW_TMPDIR"} {
+		if v := env[k]; v != "" && !writable(v) {
+			delete(env, k)
+		}
+	}
+	for k, v := range env {
+		if !strings.Contains(k, "PATH") || !strings.Contains(v, ":") {
+			continue
+		}
+		var keep []string
+		for _, p := range strings.Split(v, ":") {
+			if !strings.Contains(p, "/Homebrew/shims/") {
+				keep = append(keep, p)
+			}
+		}
+		env[k] = strings.Join(keep, ":")
+	}
 	if sub == "env" {
-		for _, kv := range envPairs {
-			fmt.Printf("export %s=%q\n", kv[0], kv[1])
+		keys := make([]string, 0, len(env))
+		for k := range env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := env[k]
+			if strings.HasPrefix(k, "HOMEBREW_") || strings.HasPrefix(k, "PORTABLE_RUBY_") || v == "" || oldEnv[k] == v {
+				continue
+			}
+			if strings.Contains(k, "PATH") && strings.Contains(v, ":") {
+				old := map[string]bool{}
+				for _, p := range strings.Split(oldEnv[k], ":") {
+					old[p] = true
+				}
+				var added []string
+				for _, p := range strings.Split(v, ":") {
+					if !old[p] {
+						added = append(added, p)
+					}
+				}
+				if len(added) == 0 {
+					continue
+				}
+				fmt.Printf("export %s=\"%s:${%s:-}\"\n", k, shEscape(strings.Join(added, ":")), k)
+			} else {
+				fmt.Printf("export %s=\"%s\"\n", k, shEscape(v))
+			}
 		}
 		return
 	}
-	for i, kv := range envPairs {
-		if kv[0] == "PATH" {
-			envPairs[i][1] = kv[1] + ":" + os.Getenv("PATH")
+	var envList []string
+	for _, k := range order {
+		if v, ok := env[k]; ok {
+			envList = append(envList, k+"="+v)
 		}
 	}
-	env := mergeEnv(os.Environ(), envPairs)
-	if o.Has("no-secrets") {
-		var clean []string
-		for _, e := range env {
-			k, _, _ := strings.Cut(e, "=")
-			uk := strings.ToUpper(k)
-			if strings.Contains(uk, "TOKEN") || strings.Contains(uk, "SECRET") || strings.Contains(uk, "PASSWORD") || strings.HasSuffix(uk, "_KEY") {
-				continue
-			}
-			clean = append(clean, e)
+	for k, v := range env {
+		if !slices.Contains(order, k) {
+			envList = append(envList, k+"="+v)
 		}
-		env = clean
 	}
 	if sub == "sh" {
-		sh := os.Getenv("SHELL")
-		if sh == "" {
-			sh = "/bin/sh"
+		notice := ""
+		if os.Getenv("HOMEBREW_NO_ENV_HINTS") == "" {
+			notice = "Your shell has been configured to use a build environment from your `Brewfile`.\nThis should help you build stuff.\nHide these hints with `HOMEBREW_NO_ENV_HINTS=1` (see `man brew`).\nWhen done, type `exit`.\n"
 		}
-		cmdArgs = []string{sh}
+		cmdArgs = []string{"/bin/sh", "-c", shellWithPrompt("brew bundle", preferredShell("/bin/bash"), notice, env["PATH"])}
 	}
-	if len(cmdArgs) == 0 {
-		ui.Odie("Invalid usage: `brew bundle exec` needs a command to run.")
+	path := cmdArgs[0]
+	if !strings.Contains(path, "/") {
+		path = lookPathIn(path, env["PATH"])
 	}
-	path, err := exec.LookPath(cmdArgs[0])
-	if err != nil {
-		ui.Odie("%v", err)
+	if sandboxed {
+		code := runSandboxedCommand(cmdArgs, envList, sandboxPath, o.Has("deny-network"), formulae, o.Has("services"))
+		ui.Exit(code)
 	}
 	if o.Has("services") {
-		runWithServices(formulae, path, cmdArgs, env)
+		runWithServices(formulae, path, cmdArgs, envList)
 	}
-	if err := syscall.Exec(path, cmdArgs, env); err != nil {
+	if err := syscall.Exec(path, cmdArgs, envList); err != nil {
 		ui.Odie("%v", err)
 	}
+}
+
+func lookPathIn(name, path string) string {
+	for _, d := range filepath.SplitList(path) {
+		if d == "" {
+			continue
+		}
+		p := filepath.Join(d, name)
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			return p
+		}
+	}
+	return ""
+}
+
+func writable(p string) bool {
+	return syscall.Access(p, 2) == nil
+}
+
+// shEscape is Utils::Shell.sh_quote's escaping inside double quotes.
+func shEscape(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace(s)
+}
+
+// runSandboxedCommand is Sandbox.run_command: the command runs in Homebrew's
+// sandbox, writing only to path and Homebrew's temporary and cache
+// directories, with $HOME hidden (and the network denied).
+func runSandboxedCommand(argv, env []string, writablePath string, denyNetwork bool, formulae []string, services bool) int {
+	if ok, why := sandbox.Available(); !ok {
+		ui.Onoe("%s", why)
+		return 1
+	}
+	abs, err := filepath.Abs(expandHome(writablePath))
+	if err != nil || !paths.IsDir(abs) || !writable(abs) {
+		ui.Odie("Invalid usage: `%s` is not a writable directory.", writablePath)
+	}
+	abs, _ = filepath.EvalSymlinks(abs)
+	s := newSandbox()
+	s.AllowWriteTempAndCache()
+	s.AllowWritePath(abs)
+	s.DenyReadHome(false)
+	if denyNetwork {
+		s.DenyAllNetwork()
+	}
+	full := append([]string{"/bin/sh", "-c", `cd "$1" && shift && exec "$@"`, "brew-sandbox-exec", abs}, argv...)
+	run := func() int {
+		if err := s.Run(full, env, sandbox.RunOptions{Passthrough: true}); err != nil {
+			if c := sandbox.ExitCode(err); c > 0 {
+				return c
+			}
+			ui.Onoe("%v", err)
+			return 1
+		}
+		return 0
+	}
+	if services {
+		code := 0
+		withServices(formulae, func() { code = run() })
+		return code
+	}
+	return run()
 }
 
 // runWithServices runs a command with the Brewfile's services temporarily
 // started (`brew bundle exec --services`). Only services that weren't already
 // running or registered are started, and exactly those are stopped afterwards,
 // keeping any registered service file, as Homebrew's `keep: true`.
+// withServices runs fn with the Brewfile's services that weren't running
+// or registered started, and stops exactly those afterwards.
+func withServices(formulae []string, fn func()) {
+	type temp struct {
+		s           *service
+		createdFile bool
+	}
+	var started []temp
+	defer func() {
+		for _, t := range started {
+			serviceStop(t.s, true)
+			if t.createdFile {
+				_ = os.Remove(t.s.installedPath())
+				_ = runQuiet("systemctl", systemctlArgs("daemon-reload")...)
+			}
+		}
+	}()
+	for _, f := range formulae {
+		s := findService(f)
+		if s == nil {
+			continue
+		}
+		if st := s.state(); st.Running || st.Loaded || paths.FileExists(s.installedPath()) {
+			continue
+		}
+		serviceRun(s)
+		started = append(started, temp{s, runtime.GOOS != "darwin" && paths.FileExists(s.installedPath())})
+	}
+	fn()
+}
+
 func runWithServices(formulae []string, path string, cmdArgs, env []string) {
 	type temp struct {
 		s           *service
@@ -1121,7 +1395,7 @@ func bundleEdit(o Opts, names []string, add bool) {
 			kinds = []string{"brew"}
 		} else {
 			// Without a type flag, remove matching entries of every kind.
-			kinds = []string{"tap", "brew", "cask", "mas", "vscode", "cursor", "antigravity", "whalebrew", "go", "cargo", "npm", "uv", "flatpak"}
+			kinds = []string{"tap", "brew", "cask", "mas", "vscode", "cursor", "antigravity", "whalebrew", "go", "cargo", "npm", "uv", "flatpak", "krew", "winget"}
 		}
 	}
 	path := brewfilePath(o)
@@ -1141,4 +1415,80 @@ func bundleEdit(o Opts, names []string, add bool) {
 	if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
 		ui.Odie("%v", err)
 	}
+}
+
+// applyBundleTrust is Bundle::Trust.entries applied before installing: a
+// `tap …, trusted: true` (or trusted: { formulae: [...] }) and a
+// fully-qualified `brew`/`cask …, trusted: true` go into the trust store.
+func applyBundleTrust(entries []brewfile.BrewfileEntry) {
+	add := func(typ, name string) {
+		if _, err := homebrew.Trust(typ, name); err != nil {
+			ui.Odie("%v", err)
+		}
+	}
+	for _, e := range entries {
+		t, ok := e.Options["trusted"]
+		if !ok || t == nil || t == false {
+			continue
+		}
+		switch e.Kind {
+		case "tap":
+			tap := tapArg(e.Name)
+			if t == true {
+				add("tap", homebrew.TapReference(tap))
+				continue
+			}
+			m, ok := t.(map[string]any)
+			if !ok {
+				continue
+			}
+			for k := range m {
+				switch k {
+				case "formula", "formulae", "cask", "casks", "command", "commands":
+				default:
+					ui.Odie("Unsupported trusted keys: %s", k)
+				}
+			}
+			for _, pair := range [][3]string{{"formula", "formula", "formulae"}, {"cask", "cask", "casks"}, {"command", "command", "commands"}} {
+				for _, k := range pair[1:] {
+					for _, item := range anyStrings(m[k]) {
+						add(pair[0], homebrew.ItemTrustName(tap, item[strings.LastIndex(item, "/")+1:]))
+					}
+				}
+			}
+		case "brew", "cask":
+			if t != true {
+				continue
+			}
+			full := e.Name
+			if fn, ok := e.Options["full_name"].(string); ok && fn != "" {
+				full = fn
+			}
+			if strings.Count(full, "/") != 2 {
+				continue
+			}
+			typ := map[string]string{"brew": "formula", "cask": "cask"}[e.Kind]
+			i := strings.LastIndex(full, "/")
+			add(typ, homebrew.ItemTrustName(full[:i], full[i+1:]))
+		}
+	}
+}
+
+func anyStrings(v any) []string {
+	switch x := v.(type) {
+	case string:
+		return []string{x}
+	case []any:
+		var out []string
+		for _, e := range x {
+			out = append(out, fmt.Sprint(e))
+		}
+		return out
+	case []string:
+		return x
+	}
+	if v != nil {
+		return []string{fmt.Sprint(v)}
+	}
+	return nil
 }

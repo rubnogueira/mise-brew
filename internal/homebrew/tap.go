@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -30,6 +31,7 @@ type TapIndex struct {
 	Repo     string            `json:"repo"`
 	Formulae map[string]string `json:"formulae"` // name -> path in repo
 	Casks    map[string]string `json:"casks"`
+	Local    string            `json:"-"` // the tap's directory, for a local tap
 }
 
 const TapTTL = 24 * time.Hour
@@ -176,6 +178,11 @@ func LoadTapIndex(tap string) *TapIndex {
 	if ti, ok := TapIndexCache[tap]; ok {
 		return ti
 	}
+	if dir := LocalTapPath(tap); dir != "" && paths.IsDir(dir) {
+		ti := localTapIndex(tap, dir)
+		TapIndexCache[tap] = ti
+		return ti
+	}
 	owner, repo := TapRepo(tap)
 	if owner == "" {
 		return nil
@@ -245,6 +252,10 @@ func tapSource(tap, relPath string) (string, error) {
 	if ti == nil {
 		return "", fmt.Errorf("tap %s is not available", tap)
 	}
+	if ti.Local != "" {
+		b, err := os.ReadFile(filepath.Join(ti.Local, filepath.FromSlash(relPath)))
+		return string(b), err
+	}
 	cacheFile := filepath.Join(paths.MiseBrewCacheDir(), "taps", ti.Owner, ti.Repo, relPath)
 	if fi, err := os.Stat(cacheFile); err == nil && !TapRefresh && time.Since(fi.ModTime()) < TapTTL {
 		b, err := os.ReadFile(cacheFile)
@@ -308,6 +319,20 @@ var (
 
 // rbTarget is the system tap stanzas are evaluated for (follows platformTag,
 // so `brew deps --os/--arch` simulation applies too).
+// TargetPlatform is the platform formulae are described for: this machine,
+// or the one MISEBREW_BOTTLE_TAG names.
+func TargetPlatform() (os, arch string, macosMajor int) {
+	linux, arm, macos := rbTarget()
+	os, arch = "macos", "x86_64"
+	if linux {
+		os = "linux"
+	}
+	if arm {
+		arch = "arm64"
+	}
+	return os, arch, macos
+}
+
 func rbTarget() (linux, arm bool, macos int) {
 	tag := PlatformTag()
 	if strings.HasSuffix(tag, "_linux") {
@@ -878,6 +903,68 @@ func splitTapName(full string) (tap, name string, ok bool) {
 
 var TapFormulaCache = map[string]*Formula{}
 
+// EvalFormulaSource evaluates a tap formula's Ruby source into the JSON
+// Homebrew's formula API would publish for it. The cli package sets it to
+// mise-brew's Formula DSL interpreter (internal/brewfile); when it is unset
+// or fails, ParseTapFormula's pattern reader is used instead.
+var EvalFormulaSource func(src, tap, name, relPath string) ([]byte, error)
+
+// EvalCaskSource is EvalFormulaSource for casks.
+var EvalCaskSource func(src, tap, token, relPath string) ([]byte, error)
+
+func parseTapCaskSource(src, tap, token, relPath string) *Cask {
+	if EvalCaskSource != nil {
+		data, err := EvalCaskSource(src, tap, token, relPath)
+		if err == nil {
+			c := &Cask{}
+			if err = json.Unmarshal(data, c); err == nil {
+				c.Token, c.FullToken, c.Tap, c.RubySourcePath = token, tap+"/"+token, tap, relPath
+				return c
+			}
+		}
+		ui.Odebug("%s/%s: evaluating the cask failed (%v); reading it by pattern instead", tap, token, err)
+	}
+	return parseTapCask(src, tap, token, relPath)
+}
+
+// TapFormulaRaw holds the evaluated API JSON of tap formulae by full name.
+var TapFormulaRaw = map[string][]byte{}
+
+// FormulaRawMap is a formula's API hash: the formula API's record for core
+// formulae, the evaluated one for tap formulae (nil when unknown).
+func FormulaRawMap(f *Formula) map[string]any {
+	var raw []byte
+	if f.Tap != "" && f.Tap != "homebrew/core" {
+		raw = TapFormulaRaw[f.Tap+"/"+f.Name]
+	} else if r, ok := FormulaAPI.Raw(f.Name); ok {
+		raw = MergeVariationsRaw(r)
+	}
+	if raw == nil {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	return m
+}
+
+func parseTapFormulaSource(src, tap, name, relPath string) *Formula {
+	if EvalFormulaSource != nil {
+		data, err := EvalFormulaSource(src, tap, name, relPath)
+		if err == nil {
+			f := &Formula{}
+			if err = json.Unmarshal(data, f); err == nil {
+				f.Name, f.FullName, f.Tap, f.RubySourcePath = name, tap+"/"+name, tap, relPath
+				TapFormulaRaw[tap+"/"+name] = data
+				return f
+			}
+		}
+		ui.Odebug("%s/%s: evaluating the formula failed (%v); reading it by pattern instead", tap, name, err)
+	}
+	return ParseTapFormula(src, tap, name, relPath)
+}
+
 func LookupTapFormula(full string) *Formula {
 	if f, ok := TapFormulaCache[full]; ok {
 		return f
@@ -889,8 +976,11 @@ func LookupTapFormula(full string) *Formula {
 	var f *Formula
 	if ti := LoadTapIndex(tap); ti != nil {
 		if p, ok := ti.Formulae[name]; ok {
+			if TrustHook != nil {
+				TrustHook("formula", tap, name) // Formulary.load_formula's require_trusted_formula!
+			}
 			if src, err := tapSource(tap, p); err == nil {
-				f = ParseTapFormula(src, tap, name, p)
+				f = parseTapFormulaSource(src, tap, name, p)
 			}
 		}
 	}
@@ -905,8 +995,11 @@ func LookupTapCask(full string) *Cask {
 	}
 	if ti := LoadTapIndex(tap); ti != nil {
 		if p, ok := ti.Casks[token]; ok {
+			if TrustHook != nil {
+				TrustHook("cask", tap, token)
+			}
 			if src, err := tapSource(tap, p); err == nil {
-				return parseTapCask(src, tap, token, p)
+				return parseTapCaskSource(src, tap, token, p)
 			}
 		}
 	}
@@ -944,4 +1037,119 @@ func TapNames() (formulae, casks []string) {
 	sort.Strings(formulae)
 	sort.Strings(casks)
 	return
+}
+
+// LocalTapPath is where Homebrew keeps a tap: Library/Taps/user/homebrew-repo
+// under the repository. mise-brew reads a tap from there when that directory
+// exists (made by `brew tap-new` or `brew extract`, or a clone), and from
+// GitHub otherwise.
+func LocalTapPath(tap string) string {
+	parts := strings.SplitN(strings.ToLower(tap), "/", 2)
+	if len(parts) != 2 || !ValidName(parts[0]) || !ValidName(parts[1]) {
+		return ""
+	}
+	return filepath.Join(paths.BrewRepository(), "Library", "Taps", parts[0], "homebrew-"+strings.TrimPrefix(parts[1], "homebrew-"))
+}
+
+// IsLocalTap reports whether tap is read from its directory.
+func IsLocalTap(tap string) bool {
+	dir := LocalTapPath(tap)
+	return dir != "" && paths.IsDir(dir)
+}
+
+// LocalTaps lists the taps under Library/Taps.
+func LocalTaps() []string {
+	var out []string
+	users, _ := os.ReadDir(filepath.Join(paths.BrewRepository(), "Library", "Taps"))
+	for _, u := range users {
+		repos, _ := os.ReadDir(filepath.Join(paths.BrewRepository(), "Library", "Taps", u.Name()))
+		for _, r := range repos {
+			if r.IsDir() && strings.HasPrefix(r.Name(), "homebrew-") {
+				t := strings.ToLower(u.Name() + "/" + strings.TrimPrefix(r.Name(), "homebrew-"))
+				if t != "homebrew/core" && t != "homebrew/cask" {
+					out = append(out, t)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// localTapIndex lists a local tap's formulae and casks as Tap#formula_files
+// and #cask_files do: Formula/, HomebrewFormula/ or the root, and Casks/.
+func localTapIndex(tap, dir string) *TapIndex {
+	parts := strings.SplitN(tap, "/", 2)
+	ti := &TapIndex{Fetched: time.Now(), Owner: parts[0], Repo: "homebrew-" + strings.TrimPrefix(parts[1], "homebrew-"),
+		Formulae: map[string]string{}, Casks: map[string]string{}, Local: dir}
+	formulaDir := ""
+	for _, d := range []string{"Formula", "HomebrewFormula"} {
+		if paths.IsDir(filepath.Join(dir, d)) {
+			formulaDir = d
+			break
+		}
+	}
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(dir, p)
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if strings.HasPrefix(d.Name(), ".") && rel != "." {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(rel, ".rb") {
+			return nil
+		}
+		name := strings.TrimSuffix(path.Base(rel), ".rb")
+		if !ValidName(name) {
+			return nil
+		}
+		switch {
+		case strings.HasPrefix(rel, "Casks/"):
+			ti.Casks[name] = rel
+		case formulaDir != "" && strings.HasPrefix(rel, formulaDir+"/"):
+			ti.Formulae[name] = rel
+		case formulaDir == "" && !strings.Contains(rel, "/"):
+			ti.Formulae[name] = rel
+		}
+		return nil
+	})
+	return ti
+}
+
+// IsLocalTapOnGitHub reports whether a local tap is a clone of a GitHub
+// repository (its origin), which mise can then install from too.
+func IsLocalTapOnGitHub(tap string) bool {
+	dir := LocalTapPath(tap)
+	if dir == "" {
+		return false
+	}
+	out, err := exec.Command("git", "-C", dir, "config", "--get", "remote.origin.url").Output()
+	return err == nil && githubURLRe.MatchString(strings.TrimSpace(string(out)))
+}
+
+// gitOrigin is a clone's remote.origin.url.
+func gitOrigin(dir string) (string, error) {
+	out, err := exec.Command("git", "-C", dir, "config", "--get", "remote.origin.url").Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+// TrustHook stops a command before a tap formula or cask from an untrusted
+// tap is evaluated (the cli package sets it).
+var TrustHook func(typ, tap, name string)
+
+// GitHubToken is GitHub::API.credentials: HOMEBREW_GITHUB_API_TOKEN, then
+// GITHUB_TOKEN / GH_TOKEN, then `gh auth token`.
+func GitHubToken() string {
+	if t := githubToken(); t != "" {
+		return t
+	}
+	if out, err := exec.Command("gh", "auth", "token").Output(); err == nil {
+		return strings.TrimSpace(string(out))
+	}
+	return ""
 }

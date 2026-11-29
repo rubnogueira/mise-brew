@@ -59,6 +59,11 @@ func ConfiguredTaps() map[string]string {
 			}
 		}
 	}
+	for _, t := range LocalTaps() {
+		if _, ok := taps[t]; !ok {
+			taps[t] = ""
+		}
+	}
 	for _, n := range InstalledFormulae() {
 		if r := ReadReceipt(KegPath(n, CurrentVersion(n))); r != nil && r.Source.Tap != "" {
 			t := strings.ToLower(r.Source.Tap)

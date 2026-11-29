@@ -1,0 +1,24 @@
+{
+  "entries": [
+    {
+      "kind": "brew",
+      "name": "host-myhost"
+    },
+    {
+      "kind": "brew",
+      "name": "status-true"
+    },
+    {
+      "kind": "brew",
+      "name": "sys"
+    },
+    {
+      "kind": "brew",
+      "name": "sh-a"
+    },
+    {
+      "kind": "brew",
+      "name": "sh-b"
+    }
+  ]
+}

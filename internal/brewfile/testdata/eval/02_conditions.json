@@ -1,0 +1,48 @@
+{
+  "entries": [
+    {
+      "kind": "brew",
+      "name": "linux-only"
+    },
+    {
+      "kind": "brew",
+      "name": "intel"
+    },
+    {
+      "kind": "brew",
+      "name": "c2"
+    },
+    {
+      "kind": "brew",
+      "name": "c3"
+    },
+    {
+      "kind": "brew",
+      "name": "c4"
+    },
+    {
+      "kind": "brew",
+      "name": "c5"
+    },
+    {
+      "kind": "brew",
+      "name": "c6"
+    },
+    {
+      "kind": "brew",
+      "name": "c7"
+    },
+    {
+      "kind": "brew",
+      "name": "c8"
+    },
+    {
+      "kind": "brew",
+      "name": "home-tool"
+    },
+    {
+      "kind": "brew",
+      "name": "tern-linux"
+    }
+  ]
+}

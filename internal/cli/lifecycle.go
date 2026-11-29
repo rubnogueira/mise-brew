@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -41,12 +42,26 @@ func envHint(lines ...string) {
 }
 
 func rejectUnsupportedInstallFlags(o Opts) {
-	for _, f := range []string{"build-from-source", "HEAD", "interactive", "debug-symbols", "git", "include-test", "build-bottle", "bottle-arch", "cc", "adopt", "skip-post-install"} {
-		if o.Has(f) {
-			ui.Odie("--%s is not supported: mise installs Homebrew bottles and runs their post-install steps itself.", f)
+	// the flags' constraints, as Homebrew's argument parser checks them
+	if o.Has("bottle-arch") && !o.Has("build-bottle") {
+		ui.Odie("Invalid usage: `--bottle-arch` cannot be passed without `--build-bottle`.")
+	}
+	if o.Has("debug-symbols") && !o.Has("build-from-source") && !o.Has("s") {
+		ui.Odie("Invalid usage: `--debug-symbols` cannot be passed without `--build-from-source`.")
+	}
+	if o.Has("build-bottle") && (o.Has("build-from-source") || o.Has("force-bottle")) {
+		ui.Odie("Invalid usage: Options --build-from-source and --build-bottle are mutually exclusive.")
+	}
+	if cc, ok := o.Val("cc"); ok && cc != "" {
+		os.Setenv("HOMEBREW_CC", cc)
+	}
+	source := wantsSourceBuild(o)
+	for _, f := range []string{"git", "keep-tmp", "include-test", "skip-post-install", "ignore-dependencies", "cc"} {
+		if o.Has(f) && !source {
+			ui.Opoo("--%s only applies when building from source (--build-from-source or --HEAD) and was ignored.", f)
 		}
 	}
-	for _, f := range []string{"ignore-dependencies", "language", "no-binaries", "skip-cask-deps", "keep-tmp"} {
+	for _, f := range []string{"language", "no-binaries", "skip-cask-deps"} {
 		if o.Has(f) {
 			ui.Opoo("--%s is not supported by mise and was ignored.", f)
 		}
@@ -142,6 +157,19 @@ func cmdInstall(args []string) {
 		ui.Odie("Invalid usage: This command requires at least 1 formula or cask argument.")
 	}
 	rejectUnsupportedInstallFlags(o)
+	// local bottle files (Formulary::FromBottleLoader) are poured directly
+	var rest []string
+	for _, a := range o.Pos {
+		if isLocalBottleArg(a) {
+			installLocalBottle(a, o)
+		} else {
+			rest = append(rest, a)
+		}
+	}
+	if len(rest) == 0 {
+		return
+	}
+	o.Pos = rest
 	env, quarantine := caskOptions(o)
 	asDep := o.Has("as-dependency")
 	record := mise.RecordEnabled() && !o.Has("no-record") && !asDep
@@ -152,6 +180,7 @@ func cmdInstall(args []string) {
 	}
 	var useKeys, applyKeys []string
 	var refs []pkgRef
+	var pins []pinnedRef
 	var requested []string // formulae named on the command line
 	for _, name := range o.Pos {
 		ref := resolvePackage(name, o)
@@ -172,7 +201,21 @@ func cmdInstall(args []string) {
 			}
 		}
 		declared := record && mise.IsDeclared(ref.key(), files)
-		if (declared || !record) && !o.Has("force") && upToDate(ref) {
+		if declared && ref.kind == "formula" && !o.Has("only-dependencies") {
+			// pinned in mise config at another version than the current one
+			if v, installed := declaredPin(ref.key(), ref.f, files); v != "" {
+				if installed && !o.Has("force") {
+					ui.Opoo("%s %s is already installed and pinned to that version.\nTo install %s, run:\n  brew unpin %s && brew upgrade %s",
+						ref.name, v, ref.f.PkgVersion(), ref.name, ref.name)
+					continue
+				}
+				if !installed {
+					pins = append(pins, pinnedRef{ref, v})
+					continue
+				}
+			}
+		}
+		if (declared || !record) && !o.Has("force") && !(o.Has("HEAD") && ref.kind == "formula") && upToDate(ref) {
 			if ref.kind == "cask" {
 				ui.Opoo("Not upgrading %s, the latest version is already installed", ref.name)
 			} else {
@@ -187,6 +230,56 @@ func cmdInstall(args []string) {
 			applyKeys = append(applyKeys, ref.key())
 		}
 		refs = append(refs, ref)
+	}
+	if len(pins) > 0 {
+		failed := false
+		for _, p := range pins {
+			if dry {
+				fmt.Printf("==> Would build %s %s (pinned) from source\n", homebrew.QualifiedFormulaName(p.ref.f), p.version)
+				continue
+			}
+			if !installPinned(p.ref.f, p.version, buildOptionsFrom(o)) {
+				failed = true
+			}
+		}
+		if failed {
+			ui.Exit(1)
+		}
+		if len(refs) == 0 {
+			return
+		}
+	}
+	// formulae are built from source when asked to, or when there is no
+	// bottle for this machine (as Homebrew does; mise would need Ruby)
+	source := wantsSourceBuild(o)
+	{
+		var rest []pkgRef
+		var built []pkgRef
+		var poured []*homebrew.Formula
+		for _, ref := range refs {
+			switch {
+			case ref.kind == "formula" && ref.f != nil && (source || !hasBottle(ref.f)):
+				built = append(built, ref)
+			case ref.kind == "formula" && ref.f != nil:
+				poured = append(poured, ref.f)
+				rest = append(rest, ref)
+			default:
+				rest = append(rest, ref)
+			}
+		}
+		if len(built) > 0 {
+			installFromSource(built, o)
+		}
+		if len(rest) == 0 {
+			return
+		}
+		if !dry && !o.Has("ignore-dependencies") {
+			prepareBottlelessDependencies(poured)
+		}
+		if len(built) > 0 {
+			useKeys, applyKeys = keysOf(rest, useKeys), keysOf(rest, applyKeys)
+			refs = rest
+		}
 	}
 	// mise does not mark an already-installed dependency as installed on
 	// request when it is named later; do it like Homebrew so autoremove keeps it.
@@ -237,6 +330,9 @@ func cmdInstall(args []string) {
 			ui.Exit(1)
 		}
 	}
+	if o.Has("adopt") {
+		useKeys, applyKeys = declareAdopt(useKeys, applyKeys, record)
+	}
 	before := snapshotKegs()
 	r := &miseRun{extraEnv: env}
 	run(false, r)
@@ -279,6 +375,49 @@ func cmdInstall(args []string) {
 	}
 }
 
+// declareAdopt implements --adopt with mise's per-cask `adopt` option: casks
+// are declared first (without installing), marked `{ adopt = true }`, then
+// applied, so mise takes over an existing app bundle that is identical to the
+// download instead of refusing to overwrite it.
+func declareAdopt(useKeys, applyKeys []string, record bool) ([]string, []string) {
+	var casks, rest []string
+	for _, k := range useKeys {
+		if strings.HasPrefix(k, "brew-cask:") {
+			casks = append(casks, k)
+		} else {
+			rest = append(rest, k)
+		}
+	}
+	if len(casks) > 0 {
+		a := append([]string{"bootstrap", "packages", "use"}, mise.ScopeArgs()...)
+		a = append(a, "-y", "--no-install")
+		if out, err := mise.MiseCombined(append(a, casks...)...); err != nil {
+			os.Stderr.Write(out)
+			ui.Odie("could not declare %s in mise config: %v", strings.Join(casks, ", "), err)
+		}
+	}
+	applyKeys = append(applyKeys, casks...)
+	for _, k := range applyKeys {
+		if !strings.HasPrefix(k, "brew-cask:") {
+			continue
+		}
+		if !record {
+			ui.Opoo("--adopt needs %s declared in mise config; installing it without adopting.", k)
+			continue
+		}
+		edits, _, err := mise.SetEntryOption(k, "adopt", true)
+		if err != nil {
+			ui.Odie("could not edit mise config: %v", err)
+		}
+		for _, e := range edits {
+			if !e.Editable {
+				ui.Opoo("%s is declared in %s:%d in a form mise-brew can't edit; add `adopt = true` to it by hand.", k, paths.Tildify(e.File), e.Line+1)
+			}
+		}
+	}
+	return rest, applyKeys
+}
+
 // --- reinstall / postinstall ------------------------------------------------
 
 func cmdReinstall(args []string) {
@@ -299,6 +438,10 @@ func cmdReinstall(args []string) {
 			rack = homebrew.ResolveInstalledFormula(name)
 		}
 		if rack != "" {
+			if f := homebrew.LookupFormula(rack); wantsSourceBuild(o) || (f != nil && !hasBottle(f)) {
+				reinstallFromSource(rack, o)
+				continue
+			}
 			reinstallFormula(rack, o.Has("dry-run"), env)
 			continue
 		}
@@ -366,8 +509,9 @@ func holdSignals() (release func()) {
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	var mu sync.Mutex
 	var got os.Signal
-	done := make(chan struct{})
+	done, exited := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(exited)
 		for {
 			select {
 			case s := <-ch:
@@ -383,6 +527,7 @@ func holdSignals() (release func()) {
 	return func() {
 		signal.Stop(ch)
 		close(done)
+		<-exited
 		mu.Lock()
 		s := got
 		mu.Unlock()
@@ -583,7 +728,11 @@ func reinstallCask(token, typed string, zap bool, env []string, quarantine bool)
 		_ = os.RemoveAll(room)
 		return os.Rename(backup, room) == nil
 	}
-	if err := cask.NativeUninstallCask(token, zap, false); err != nil {
+	// the uninstall step moves app bundles and other artifacts aside rather
+	// than deleting them, so a failed reinstall leaves the cask as it was
+	stash, err := cask.UninstallCaskForReinstall(token, zap)
+	if err != nil {
+		stash.Restore()
 		restore()
 		ui.Odie("%v", err)
 	}
@@ -592,11 +741,13 @@ func reinstallCask(token, typed string, zap bool, env []string, quarantine bool)
 		if code == 0 {
 			code = 1
 		}
+		stash.Restore()
 		if restore() {
-			ui.Onoe("reinstall of %s failed; restored %s. Its artifacts were removed; run `brew reinstall --cask %s` again once the problem is fixed.", token, room, token)
+			ui.Onoe("reinstall of %s failed; restored %s and its artifacts. Run `brew reinstall --cask %s` again once the problem is fixed.", token, room, token)
 		}
 		ui.Exit(code)
 	}
+	stash.Discard()
 	if quarantine {
 		quarantineCask(token)
 	}
@@ -637,10 +788,31 @@ func cmdPostinstall(args []string) {
 			restoreReinstallBackup(homebrew.BaseName(homebrew.StripCoreTap(n)))
 		}
 	}
+	failed := false
 	for _, n := range requireInstalled(o.Pos) {
 		ui.Ohai("Postinstalling %s", n)
-		// mise runs a formula's post-install steps as part of pouring it.
-		reinstallFormula(n, false, nil)
+		// the formula's own post_install_steps / post_install, as Homebrew
+		// runs them; without its source, mise pours the bottle again (which
+		// runs them too)
+		f := homebrew.LookupFormula(n)
+		var data []byte
+		src := ""
+		if f != nil {
+			if p, err := formulaSource(f); err == nil {
+				src = p
+				data, _ = os.ReadFile(p)
+			}
+		}
+		if f == nil || data == nil {
+			reinstallFormula(n, false, nil)
+			continue
+		}
+		if !runPostInstall(f, homebrew.CurrentVersion(n), data, src, buildOptionsFrom(o)) {
+			failed = true
+		}
+	}
+	if failed {
+		ui.Exit(1)
 	}
 }
 
@@ -674,8 +846,10 @@ func cmdUninstall(args []string) {
 	failed := false
 	for _, n := range o.Pos {
 		if !validPackageArg(n) {
-			ui.Onoe("No such keg: %s", paths.Cellar()+"/"+n)
-			failed = true
+			if !force { // brew: unavailable errors are not reported with --force
+				ui.Onoe("No such keg: %s", paths.Cellar()+"/"+n)
+				failed = true
+			}
 			continue
 		}
 		if !o.onlyCask() {
@@ -702,10 +876,10 @@ func cmdUninstall(args []string) {
 			}
 			continue
 		}
-		if o.onlyCask() || (force && homebrew.LookupCask(n) != nil) {
-			if force {
-				continue // brew: --force uninstalls "even if cask is not installed"
-			}
+		if force {
+			continue // brew: unavailable errors are not reported with --force
+		}
+		if o.onlyCask() {
 			ui.Onoe("Cask '%s' is not installed.", n)
 		} else {
 			ui.Onoe("No such keg: %s", filepath.Join(paths.Cellar(), n))
@@ -1112,6 +1286,46 @@ func cmdUpgrade(args []string) {
 		ui.Exit(1)
 	}
 	var keys []string
+	// what is to be built: everything with --build-from-source, otherwise
+	// the formulae without a bottle for this machine (mise would need Ruby)
+	source := wantsSourceBuild(o)
+	var poured []*homebrew.Formula
+	{
+		bo := buildOptionsFrom(o)
+		failed := false
+		var keepF, keepD []outdatedItem
+		for i, it := range append(formulae, dependents...) {
+			f := homebrew.LookupFormula(it.Name)
+			if f == nil && source {
+				ui.Onoe("%s: its formula is not available", it.Name)
+				failed = true
+				continue
+			}
+			if !source && (f == nil || hasBottle(f)) {
+				if i < len(formulae) {
+					keepF = append(keepF, it)
+				} else {
+					keepD = append(keepD, it)
+				}
+				if f != nil {
+					poured = append(poured, f)
+				}
+				continue
+			}
+			if _, ok := buildFormula(f, bo); !ok {
+				failed = true
+				continue
+			}
+			installCleanup([]string{f.Name})
+		}
+		if failed && len(casks) == 0 && len(keepF)+len(keepD) == 0 {
+			ui.Exit(1)
+		}
+		formulae, dependents = keepF, keepD
+	}
+	if len(poured) > 0 {
+		prepareBottlelessDependencies(poured)
+	}
 	for _, it := range append(formulae, dependents...) {
 		keys = append(keys, formulaKey(it.Name))
 	}
@@ -1136,6 +1350,38 @@ func cmdUpgrade(args []string) {
 	finish()
 }
 
+// fetchMissingAPI makes mise download whichever API files are missing: with
+// no brew packages configured mise refreshes nothing ("no packages
+// requested"), but planning a package install makes it fetch the API.
+func fetchMissingAPI() {
+	for _, k := range []struct {
+		src    *homebrew.ApiSource
+		module string
+	}{{homebrew.FormulaAPI, "brew"}, {homebrew.CaskAPI, "brew-cask"}} {
+		if k.src.Available() || (k.module == "brew-cask" && runtime.GOOS != "darwin") {
+			continue
+		}
+		out, err := mise.MiseCombined("bootstrap", "packages", "upgrade", "--dry-run", "-m", k.module)
+		if err != nil && (ui.Verbose || ui.Debug) {
+			fmt.Fprint(os.Stderr, string(out))
+		}
+	}
+	if !homebrew.FormulaAPI.Available() {
+		out, err := mise.MiseCombined("bootstrap", "packages", "use", "--dry-run", "brew:hello")
+		if err != nil && (ui.Verbose || ui.Debug) {
+			fmt.Fprint(os.Stderr, string(out))
+		}
+	}
+	if runtime.GOOS == "darwin" && !homebrew.CaskAPI.Available() {
+		out, err := mise.MiseCombined("bootstrap", "packages", "use", "--dry-run", "brew-cask:firefox")
+		if err != nil && (ui.Verbose || ui.Debug) {
+			fmt.Fprint(os.Stderr, string(out))
+		}
+	}
+}
+
+func init() { homebrew.FetchAPIHook = fetchMissingAPI }
+
 func cmdUpdate(args []string) {
 	o := parseArgs(args, nil, nil)
 	o.applyGlobal()
@@ -1146,6 +1392,7 @@ func cmdUpdate(args []string) {
 			fmt.Fprint(os.Stderr, string(out))
 		}
 	}
+	fetchMissingAPI()
 	homebrew.TapRefresh = true
 	for tap := range homebrew.ConfiguredTaps() {
 		if homebrew.LoadTapIndex(tap) != nil && ui.Verbose {

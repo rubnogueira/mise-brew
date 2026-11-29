@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/rubnogueira/mise-brew/internal/homebrew"
+	"github.com/rubnogueira/mise-brew/internal/mise"
 	"github.com/rubnogueira/mise-brew/internal/paths"
 	"github.com/rubnogueira/mise-brew/internal/ui"
 )
@@ -32,7 +33,22 @@ func (r pkgRef) key() string {
 // resolvePackage resolves a user-supplied name for installing.
 func resolvePackage(name string, o Opts) pkgRef {
 	if !validPackageArg(name) {
-		ui.Onoe("No available formula or cask with the name \"%s\".", name)
+		// Homebrew no longer loads formulae or casks from paths or URLs
+		// (Formulary.loader_for, CaskLoader.for)
+		if !o.onlyCask() {
+			ui.Opoo("Loading formulae from paths or URLs is not supported; use a formula name.")
+		}
+		if !o.onlyFormula() {
+			ui.Opoo("Loading casks from paths, URLs or Ruby source is not supported; use a cask name.")
+		}
+		switch {
+		case o.onlyFormula():
+			ui.Onoe("No available formula with the name \"%s\".", name)
+		case o.onlyCask():
+			ui.Onoe("No available cask with the name \"%s\".", name)
+		default:
+			ui.Onoe("No available formula or cask with the name \"%s\".", name)
+		}
 		ui.Exit(1)
 	}
 	n := homebrew.StripCoreTap(name)
@@ -43,11 +59,13 @@ func resolvePackage(name string, o Opts) pkgRef {
 	if homebrew.IsThirdPartyTapName(n) {
 		if !o.onlyCask() {
 			if f := homebrew.LookupTapFormula(lower); f != nil {
+				requireTrustedPackage("formula", f.Tap, f.Name)
 				return pkgRef{kind: "formula", name: f.FullName, f: f}
 			}
 		}
 		if !o.onlyFormula() {
 			if c := homebrew.LookupTapCask(lower); c != nil {
+				requireTrustedPackage("cask", c.Tap, c.Token)
 				return pkgRef{kind: "cask", name: c.FullToken, c: c}
 			}
 		}
@@ -63,11 +81,13 @@ func resolvePackage(name string, o Opts) pkgRef {
 	homebrew.EnsureAPI()
 	if !o.onlyCask() {
 		if f := homebrew.LookupFormula(lower); f != nil {
+			requireTrustedPackage("formula", f.Tap, f.Name)
 			return pkgRef{kind: "formula", name: f.Name, f: f}
 		}
 	}
 	if !o.onlyFormula() {
 		if c := homebrew.LookupCask(lower); c != nil {
+			requireTrustedPackage("cask", c.Tap, c.Token)
 			return pkgRef{kind: "cask", name: c.Token, c: c}
 		}
 	}
@@ -364,7 +384,12 @@ func cmdPin(args []string) {
 			ui.Opoo("%s already pinned", n)
 			continue
 		}
-		if err := homebrew.SetRecordLink(paths.PinnedDir(), n, homebrew.CurrentVersion(n)); err != nil {
+		v := homebrew.CurrentVersion(n)
+		// mise reads a version in the entry as a pin it cannot install, so
+		// `mise bootstrap packages apply`/`upgrade` leave the keg alone too.
+		restore := setDeclaredVersion(n, v, "Pinned")
+		if err := homebrew.SetRecordLink(paths.PinnedDir(), n, v); err != nil {
+			restore()
 			ui.Odie("%v", err)
 		}
 	}
@@ -378,8 +403,43 @@ func cmdUnpin(args []string) {
 			ui.Opoo("%s not pinned", n)
 			continue
 		}
-		_ = os.Remove(filepath.Join(paths.PinnedDir(), n))
+		restore := setDeclaredVersion(n, "latest", "Unpinned")
+		if err := os.Remove(filepath.Join(paths.PinnedDir(), n)); err != nil && !os.IsNotExist(err) {
+			restore()
+			ui.Odie("%v", err)
+		}
 	}
+}
+
+// pinKeys are the mise package keys that may declare formula name.
+func pinKeys(name string) []string {
+	keys := []string{"brew:" + name}
+	if k := formulaKey(name); k != keys[0] {
+		keys = append(keys, k)
+	}
+	for _, full := range tapQualifiedDeclared("brew", name) {
+		if k := "brew:" + full; !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
+// setDeclaredVersion writes version into every mise config entry declaring
+// the formula ("latest" removes it). It returns a function undoing the edit.
+func setDeclaredVersion(name, version, did string) (restore func()) {
+	var restores []func()
+	restore = func() { runRestores(restores) }
+	for _, k := range pinKeys(name) {
+		edits, r, err := mise.SetEntryOption(k, "version", version)
+		if err != nil {
+			restore()
+			ui.Odie("could not edit mise config: %v", err)
+		}
+		restores = append(restores, r)
+		mise.ReportEntryEdits(k, edits, did)
+	}
+	return restore
 }
 
 func cmdLink(args []string) {

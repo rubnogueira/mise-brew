@@ -3,7 +3,6 @@ package brewfile
 import (
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -36,7 +35,6 @@ if OS.mac?
 else
   brew "not-mac"
 end
-whatever "x"
 `
 	es := parseBrewfile(strings.NewReader(src), "Brewfile")
 	got := map[string]BrewfileEntry{}
@@ -69,11 +67,8 @@ whatever "x"
 	}
 }
 
-func TestRubyBrewfile(t *testing.T) {
-	ruby := FindRuby()
-	if ruby == "" {
-		t.Skip("ruby >= 2.6 not available")
-	}
+func TestEvalBrewfileDSL(t *testing.T) {
+	pinMacOS(t)
 	dir := t.TempDir()
 	bf := filepath.Join(dir, "Brewfile")
 	testutil.Write(t, bf, `cask_args appdir: "~/Applications"
@@ -84,9 +79,9 @@ mas "Xcode", id: 497799835
 brew "linux-thing" if OS.linux?
 vscode "golang.go"
 `)
-	es, err := parseBrewfileRuby(ruby, bf)
-	if err != nil {
-		t.Fatal(err)
+	es, inc, err := ReadBrewfile(bf)
+	if err != nil || inc {
+		t.Fatalf("inc=%v err=%v", inc, err)
 	}
 	got := map[string]BrewfileEntry{}
 	for _, e := range es {
@@ -97,10 +92,8 @@ vscode "golang.go"
 			t.Errorf("missing %s", k)
 		}
 	}
-	if runtime.GOOS == "darwin" {
-		if _, ok := got["brew:linux-thing"]; ok {
-			t.Error("OS.linux? guard ignored")
-		}
+	if _, ok := got["brew:linux-thing"]; ok {
+		t.Error("OS.linux? guard ignored")
 	}
 	pg := got["brew:postgresql@17"]
 	if pg.OptString("restart_service") != "changed" || pg.OptStrings("conflicts_with")[0] != "postgresql@16" {

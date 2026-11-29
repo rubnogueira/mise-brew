@@ -1,0 +1,80 @@
+{
+  "entries": [
+    {
+      "kind": "brew",
+      "name": "hello-world"
+    },
+    {
+      "kind": "brew",
+      "name": "hello_world"
+    },
+    {
+      "kind": "brew",
+      "name": "a+b+c"
+    },
+    {
+      "kind": "brew",
+      "name": "fmt-007"
+    },
+    {
+      "kind": "brew",
+      "name": "p:q"
+    },
+    {
+      "kind": "brew",
+      "name": "pad"
+    },
+    {
+      "kind": "brew",
+      "name": "xxx"
+    },
+    {
+      "kind": "brew",
+      "name": "foo"
+    },
+    {
+      "kind": "brew",
+      "name": "a_b_c"
+    },
+    {
+      "kind": "brew",
+      "name": "ver-2.3.4"
+    },
+    {
+      "kind": "brew",
+      "name": "bc"
+    },
+    {
+      "kind": "brew",
+      "name": "he"
+    },
+    {
+      "kind": "brew",
+      "name": "single #{not} interp"
+    },
+    {
+      "kind": "brew",
+      "name": "7"
+    },
+    {
+      "kind": "brew",
+      "name": "sym"
+    },
+    {
+      "kind": "brew",
+      "name": "33"
+    },
+    {
+      "kind": "brew",
+      "name": "base-plus"
+    },
+    {
+      "kind": "brew",
+      "name": "line1"
+    },
+    {
+      "kind": "brew",
+      "name": "line2"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "kind": "brew",
+      "name": "linuxy"
+    },
+    {
+      "kind": "brew",
+      "name": "lt"
+    }
+  ]
+}

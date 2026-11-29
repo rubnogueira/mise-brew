@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"github.com/rubnogueira/mise-brew/internal/phase"
 	"os"
 	"os/exec"
 	"slices"
@@ -41,6 +42,7 @@ var aliases = map[string]string{
 	"--repo":        "--repository",
 	"-v":            "--version",
 	"lc":            "livecheck",
+	"x":             "exec",
 	"tc":            "typecheck",
 	"update-reset":  "update",
 	"update-report": "update",
@@ -68,36 +70,77 @@ func init() {
 		"link":        {cmdLink, "Symlink a formula's files into the prefix", "link [--overwrite] [-n] [-f] installed_formula ..."},
 		"unlink":      {cmdUnlink, "Remove a formula's symlinks from the prefix", "unlink [-n] installed_formula ..."},
 		"services":    {cmdServices, "Manage background services (launchctl / systemctl)", "services [list|info|run|start|stop|kill|restart|cleanup] [formula|--all]"},
-		"postinstall": {cmdPostinstall, "Rerun the post-install steps for a formula (via a mise reinstall)", "postinstall installed_formula ..."},
+		"postinstall": {cmdPostinstall, "Rerun the post-install steps for a formula", "postinstall installed_formula ..."},
+		"test":        {cmdTest, "Run the test do block of an installed formula", "test [-f] [--keep-tmp] installed_formula ..."},
 		"tab":         {cmdTab, "Edit a keg's install receipt", "tab [--installed-on-request|--no-installed-on-request] installed_formula ..."},
 
 		// queries
-		"list":                   {cmdList, "List installed formulae and casks", "list [--formula|--cask] [--versions] [--pinned] [-1] [-l] [-t] [-r] [installed_formula|installed_cask ...]"},
-		"info":                   {cmdInfo, "Show information about formulae and casks", "info [--json[=v1|v2]] [--installed] [--eval-all] [--formula|--cask] [formula|cask ...]"},
-		"search":                 {cmdSearch, "Search formulae and casks", "search [--formula|--cask] [--desc] text|/regex/ ..."},
-		"desc":                   {cmdDesc, "Show a formula's or cask's description", "desc [-s|-n|-d] [--formula|--cask] formula|cask|text ..."},
-		"deps":                   {cmdDeps, "Show dependencies", "deps [--tree] [-n] [--installed] [--direct] [--include-build] [--include-test] [--union] [--for-each] [formula ...]"},
-		"uses":                   {cmdUses, "Show formulae that depend on a formula", "uses [--installed] [--recursive] [--include-build] [--include-test] formula ..."},
-		"leaves":                 {cmdLeaves, "List installed formulae that no other installed formula needs", "leaves [-r|--installed-on-request] [-p|--installed-as-dependency]"},
-		"missing":                {cmdMissing, "Show missing runtime dependencies", "missing [installed_formula ...]"},
-		"home":                   {cmdHome, "Open a formula's or cask's homepage", "home [formula|cask ...]"},
-		"docs":                   {cmdDocs, "Open Homebrew's documentation", "docs"},
-		"cat":                    {cmdCat, "Print a formula's or cask's source (fetched from GitHub)", "cat [--formula|--cask] formula|cask"},
-		"formulae":               {cmdFormulae, "List all available formulae", "formulae"},
-		"casks":                  {cmdCasks, "List all available casks", "casks"},
-		"options":                {cmdOptions, "Show install options (bottles have none)", "options formula ..."},
-		"which-formula":          {cmdWhichFormula, "Show which formula provides a command", "which-formula command ..."},
-		"fetch":                  {cmdFetch, "Download a bottle (into mise's cache) or cask without installing it", "fetch [--deps] [-f] [--bottle-tag=tag] formula|cask ..."},
-		"log":                    {cmdLog, "Show the git log of a formula or cask (GitHub API)", "log [--oneline] [-n N] [-p] [--stat] formula|cask"},
-		"linkage":                {cmdLinkage, "Check the library links of installed kegs", "linkage [--test] [--strict] [--reverse] [installed_formula ...]"},
-		"formula":                {cmdFormula, "Print the path to a formula's Ruby file (downloaded copy)", "formula formula ..."},
-		"edit":                   {cmdEdit, "Open a formula or cask's Ruby file in an editor (read-only copy)", "edit [--print-path] formula|cask ..."},
-		"unpack":                 {cmdUnpack, "Unpack the source of a formula", "unpack [--destdir=path] [-f] [-g] formula ..."},
-		"alias":                  {cmdAlias, "Manage custom user-created brew aliases (~/.brew-aliases)", "alias [alias=command] [alias]"},
-		"unalias":                {cmdUnalias, "Remove brew aliases", "unalias alias ..."},
-		"command-not-found-init": {cmdCommandNotFoundInit, "Print a shell hook suggesting formulae for unknown commands", "command-not-found-init [bash|zsh|fish]"},
-		"which-update":           {cmdWhichUpdate, "Refresh the executables database (built from the API)", "which-update"},
-		"command":                {cmdCommand, "Display the path to the file being used when invoking brew cmd", "command cmd ..."},
+		"list":                       {cmdList, "List installed formulae and casks", "list [--formula|--cask] [--versions] [--pinned] [-1] [-l] [-t] [-r] [installed_formula|installed_cask ...]"},
+		"info":                       {cmdInfo, "Show information about formulae and casks", "info [--json[=v1|v2]] [--installed] [--eval-all] [--formula|--cask] [formula|cask ...]"},
+		"search":                     {cmdSearch, "Search formulae and casks", "search [--formula|--cask] [--desc] text|/regex/ ..."},
+		"desc":                       {cmdDesc, "Show a formula's or cask's description", "desc [-s|-n|-d] [--formula|--cask] formula|cask|text ..."},
+		"deps":                       {cmdDeps, "Show dependencies", "deps [--tree] [-n] [--installed] [--direct] [--include-build] [--include-test] [--union] [--for-each] [formula ...]"},
+		"uses":                       {cmdUses, "Show formulae that depend on a formula", "uses [--installed] [--recursive] [--include-build] [--include-test] formula ..."},
+		"leaves":                     {cmdLeaves, "List installed formulae that no other installed formula needs", "leaves [-r|--installed-on-request] [-p|--installed-as-dependency]"},
+		"missing":                    {cmdMissing, "Show missing runtime dependencies", "missing [installed_formula ...]"},
+		"home":                       {cmdHome, "Open a formula's or cask's homepage", "home [formula|cask ...]"},
+		"docs":                       {cmdDocs, "Open Homebrew's documentation", "docs"},
+		"cat":                        {cmdCat, "Print a formula's or cask's source (fetched from GitHub)", "cat [--formula|--cask] formula|cask"},
+		"formulae":                   {cmdFormulae, "List all available formulae", "formulae"},
+		"casks":                      {cmdCasks, "List all available casks", "casks"},
+		"options":                    {cmdOptions, "Show install options (bottles have none)", "options formula ..."},
+		"which-formula":              {cmdWhichFormula, "Show which formula provides a command", "which-formula command ..."},
+		"fetch":                      {cmdFetch, "Download a bottle (into mise's cache) or cask without installing it", "fetch [--deps] [-f] [--bottle-tag=tag] formula|cask ..."},
+		"ruby":                       {cmdRuby, "Run Ruby code with Homebrew's formula runtime (mise-brew's interpreter)", "ruby [-r lib] (-e text|file) [args]"},
+		"irb":                        {cmdIrb, "Enter the interactive Homebrew Ruby shell (mise-brew's interpreter)", "irb [--examples]"},
+		"generate-cask-token":        {cmdGenerateCaskToken, "Generate a cask token, filename and header line for an application", "generate-cask-token app_or_name"},
+		"find-appcast":               {cmdFindAppcast, "Find the appcast of an app bundle, for a cask livecheck block", "find-appcast app_path"},
+		"bump-compatibility-version": {cmdBumpCompatibilityVersion, "Create a commit to increment the compatibility_version of a formula", "bump-compatibility-version [--dry-run] [--write-only] [--message=] formula ..."},
+		"update-python-resources":    {cmdUpdatePythonResources, "Update versions for PyPI resource blocks in a formula", "update-python-resources [options] formula ..."},
+		"formula-python-resources":   {cmdFormulaPythonResources, "Print JSON describing the PyPI resources used by a formula", "formula-python-resources [--all [--tap=]] [formula ...]"},
+		"update-perl-resources":      {cmdUpdatePerlResources, "Update versions for CPAN resource blocks in a formula", "update-perl-resources [--print-only] [--ignore-errors] formula ..."},
+		"audit":                      {cmdAudit, "Check formula or cask for Homebrew coding style violations", "audit [options] [formula|cask ...]"},
+		"lgtm":                       {cmdLgtm, "Run brew typecheck, brew style --changed and the relevant brew tests, brew audit and brew test checks in one go", "lgtm [--online]"},
+		"generate-zap":               {cmdGenerateZap, "Generate a zap stanza for a cask by scanning the system for associated files and directories", "generate-zap [--name] cask|name"},
+		"benchmark":                  {cmdBenchmark, "Benchmark this brew with hyperfine", "benchmark [--exec] [--runs=] formula [...]"},
+		"vulns":                      {cmdVulns, "Check formula for known security vulnerabilities using the OSV.dev database", "vulns [options] [formula ...]"},
+		"bump-formula-pr":            {cmdBumpFormulaPR, "Create a pull request to update formula with a new URL or a new tag", "bump-formula-pr [options] [formula]"},
+		"bump-cask-pr":               {cmdBumpCaskPR, "Create a pull request to update cask with a new version", "bump-cask-pr [options] cask"},
+		"bump":                       {cmdBump, "Display out-of-date packages and the latest version available", "bump [options] [formula|cask ...]"},
+		"bump-unversioned-casks":     {cmdBumpUnversionedCasks, "Check all casks with unversioned URLs in a given tap for updates", "bump-unversioned-casks [options] cask|tap [...]"},
+		"bump-python-resources-pr":   {cmdBumpPythonResourcesPR, "Update vulnerable PyPI resources in formula, bump its revision, and create a pull request", "bump-python-resources-pr --packages=... formula"},
+		"create":                     {cmdCreate, "Generate a formula or cask for the downloadable file at URL", "create [options] URL"},
+		"unbottled":                  {cmdUnbottled, "Show the unbottled dependents of formulae", "unbottled [--tag=] [--dependents|--total|--lost] [formula ...]"},
+		"gist-logs":                  {cmdGistLogs, "Upload logs for a failed build of a formula to a new Gist", "gist-logs [--new-issue] [--private] formula"},
+		"verify":                     {cmdVerify, "Verify the build provenance of bottles using GitHub's attestation tools", "verify [--os=] [--arch=] [--bottle-tag=] [--deps] [--force] [--json] formula ..."},
+		"bump-revision":              {cmdBumpRevision, "Create a commit to increment the revision of a formula", "bump-revision [--dry-run] [--remove-bottle-block] [--write-only] [--message=] formula ..."},
+		"mcp-server":                 {cmdMcpServer, "Starts the Homebrew MCP (Model Context Protocol) server", "mcp-server [--debug]"},
+		"livecheck":                  {cmdLivecheck, "Check for newer versions of formulae and/or casks from upstream", "livecheck [options] [formula|cask ...]"},
+		"source":                     {cmdSource, "Open a formula's source repository in a browser", "source [formula ...]"},
+		"exec":                       {cmdExec, "Run a command in an environment populated by Homebrew formulae", "exec [--formulae=a,b] [--sandbox=path] [--deny-network] [--] command [args ...]"},
+		"sandbox-exec":               {cmdSandboxExec, "Run a command in Homebrew's sandbox", "sandbox-exec [--deny-network] writable-path [--] command [args ...]"},
+		"--taps":                     {cmdTapsDir, "Display the path to Homebrew's taps directory", "--taps"},
+		"nodenv-sync":                {cmdNodenvSync, "Symlink Homebrew's NodeJS versions into ~/.nodenv/versions", "nodenv-sync"},
+		"pyenv-sync":                 {cmdPyenvSync, "Symlink Homebrew's Python versions into ~/.pyenv/versions", "pyenv-sync"},
+		"rbenv-sync":                 {cmdRbenvSync, "Symlink Homebrew's Ruby versions into ~/.rbenv/versions", "rbenv-sync"},
+		"version-install":            {cmdVersionInstall, "Extract a specific version of a formula into a personal tap and install it", "version-install formula[@version] [version]"},
+		"as-brew-user":               {cmdAsBrewUser, "Run brew as the user who owns the Homebrew prefix", "as-brew-user command [args ...]"},
+		"as-console-user":            {cmdAsConsoleUser, "Run brew as the macOS console user", "as-console-user command [args ...]"},
+		"trust":                      {cmdTrust, "Trust non-official tap formulae, casks or commands so Homebrew may load them", "trust [--tap|--formula|--cask|--command] [--json=v1] [target ...]"},
+		"untrust":                    {cmdUntrust, "Stop trusting non-official tap formulae, casks or commands", "untrust [--tap|--formula|--cask|--command] [target ...]"},
+		"bottle":                     {cmdBottle, "Generate a bottle from a formula installed with --build-bottle", "bottle [options] installed_formula|file ..."},
+		"extract":                    {cmdExtract, "Copy an older version of a formula into a tap (from the tap's history)", "extract [--version=] [--git-revision=] [--force] formula tap"},
+		"tap-new":                    {cmdTapNew, "Generate the template files for a new tap", "tap-new [--no-git] [--branch=] [--github-packages] user/repo"},
+		"log":                        {cmdLog, "Show the git log of a formula or cask (GitHub API)", "log [--oneline] [-n N] [-p] [--stat] formula|cask"},
+		"linkage":                    {cmdLinkage, "Check the library links of installed kegs", "linkage [--test] [--strict] [--reverse] [installed_formula ...]"},
+		"formula":                    {cmdFormula, "Print the path to a formula's Ruby file (downloaded copy)", "formula formula ..."},
+		"edit":                       {cmdEdit, "Open a formula or cask's Ruby file in an editor (read-only copy)", "edit [--print-path] formula|cask ..."},
+		"unpack":                     {cmdUnpack, "Unpack the source of a formula", "unpack [--destdir=path] [-f] [-g] formula ..."},
+		"alias":                      {cmdAlias, "Manage custom user-created brew aliases (~/.brew-aliases)", "alias [alias=command] [alias]"},
+		"unalias":                    {cmdUnalias, "Remove brew aliases", "unalias alias ..."},
+		"command-not-found-init":     {cmdCommandNotFoundInit, "Print a shell hook suggesting formulae for unknown commands", "command-not-found-init [bash|zsh|fish]"},
+		"which-update":               {cmdWhichUpdate, "Refresh the executables database (built from the API)", "which-update"},
+		"command":                    {cmdCommand, "Display the path to the file being used when invoking brew cmd", "command cmd ..."},
 
 		// environment
 		"--prefix":             {cmdPrefix, "Print the Homebrew prefix or a formula's opt path", "--prefix [--installed] [formula ...]"},
@@ -126,18 +169,20 @@ func init() {
 }
 
 // Developer / Ruby-runtime commands that cannot work without Homebrew itself.
-var unsupported = []string{
-	"audit", "bottle", "bump", "bump-cask-pr", "bump-formula-pr", "bump-revision",
-	"bump-unversioned-casks", "contributions", "create",
-	"debugger", "determine-test-runners", "dispatch-build-bottle", "extract",
-	"formula-analytics", "generate-cask-api", "generate-formula-api",
-	"generate-man-completions", "gist-logs", "irb",
-	"livecheck", "pr-automerge", "pr-publish", "pr-pull", "pr-upload", "prof",
-	"release", "rubocop", "ruby", "source", "style", "tap-new", "test",
-	"test-bot", "tests", "typecheck", "unbottled", "update-license-data",
-	"update-maintainers", "update-python-resources", "update-sponsors", "update-test",
-	"vendor-gems", "verify", "mcp-server",
-}
+// unsupported lists Homebrew commands mise-brew does not provide.
+// rubyOnly need Homebrew's Ruby itself (RuboCop, Sorbet, RSpec, the Ruby
+// profiler and debugger, its gems); the rest are Homebrew's own CI, release
+// and API-publishing infrastructure, which has no meaning on top of mise.
+var rubyOnly = []string{"debugger", "prof", "rubocop", "style", "tests", "typecheck", "update-test", "vendor-gems",
+	"rubydoc", "update-portable-ruby"}
+
+var unsupported = append(append([]string{}, rubyOnly...),
+	"advisory-match", "cask-ci", "contributions", "determine-test-runners", "dispatch-build-bottle",
+	"formula-analytics", "generate-advisories-api", "generate-analytics-api", "generate-bottle-ci-matrix",
+	"generate-cask-api", "generate-cask-ci-matrix", "generate-cask-feeds", "generate-formula-api",
+	"generate-formula-feeds", "generate-internal-api", "generate-man-completions", "generate-vulns-advisories",
+	"pr-automerge", "pr-publish", "pr-pull", "pr-upload", "release", "test-bot", "update-license-data",
+	"update-maintainers", "update-sponsors")
 
 func noop(msg string) func([]string) {
 	return func([]string) {
@@ -148,7 +193,9 @@ func noop(msg string) func([]string) {
 }
 
 func Main() {
+	phase.Start(os.Args[1:])
 	code := run(os.Args[1:])
+	phase.Write()
 	os.Exit(code)
 }
 
@@ -164,6 +211,10 @@ func run(argv []string) (code int) {
 		}
 	}()
 	full := argv
+	if len(argv) > 0 && argv[0] == "__formula-phase" {
+		cmdFormulaPhase(argv[1:]) // a sandboxed formula phase (sandbox.go)
+		return 0
+	}
 
 	// Leading global flags (brew -v install foo, brew --debug ...).
 	for len(argv) > 0 {
@@ -202,11 +253,17 @@ dispatch:
 		cmdVersion(rest)
 		return 0
 	}
+	endLoad := phase.Begin("command_load", name)
 	c, ok := commands[name]
+	endLoad()
 	if !ok {
 		for _, u := range unsupported {
 			if u == name {
-				ui.Onoe("`brew %s` needs Homebrew's Ruby runtime, which mise-brew replaces with mise.", name)
+				if contains(rubyOnly, name) {
+					ui.Onoe("`brew %s` needs Homebrew's Ruby runtime, which mise-brew replaces with mise.", name)
+				} else {
+					ui.Onoe("`brew %s` is part of Homebrew's own CI, release and API infrastructure, which mise-brew does not run.", name)
+				}
 				return 1
 			}
 		}

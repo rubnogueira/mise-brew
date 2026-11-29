@@ -132,7 +132,7 @@ func cmdCache(args []string) {
 					ui.Odie("%v", err)
 				}
 				if o.Has("build-from-source") || o.Has("HEAD") {
-					fmt.Println(filepath.Join(paths.MiseBrewCacheDir(), "downloads", f.Name+"--"+f.Versions.Stable+filepath.Ext(f.URLs.Stable.URL)))
+					fmt.Println(sourceCachePath(f, o.Has("HEAD")))
 				} else if tag, _, _, ok := bottleFileFor(f); ok && tagged {
 					fmt.Println(bottleDownloadPath(f, tag))
 				} else {
