@@ -38,10 +38,10 @@ jobs:
       - run: test/source-builds.sh
       - name: Show the build logs
         if: failure()
+        # only the logs this run wrote (the runner image ships its own)
         run: |
-          for f in ~/Library/Logs/Homebrew/*/* ~/.cache/Homebrew/Logs/*/*; do
-            [ -f "$f" ] || continue
-            echo "::group::$f"; tail -n 300 "$f"; echo "::endgroup::"
+          find ~/Library/Logs/Homebrew ~/.cache/Homebrew/Logs -type f -newer go.mod 2>/dev/null | sort | while read -r f; do
+            echo "::group::$f"; tail -n 100 "$f"; echo "::endgroup::"
           done
 
   cross-compile:

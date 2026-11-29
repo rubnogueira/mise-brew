@@ -5,7 +5,9 @@
 #
 #   test/source-builds.sh            # hello (autotools) and jq (+ oniguruma)
 #   test/source-builds.sh fzf ...    # other formulae as well
-set -euo pipefail
+set -Eeuo pipefail
+# name the failing command in the job's annotations
+trap 'echo "::error file=test/source-builds.sh,line=$LINENO::source-builds.sh failed at line $LINENO: $BASH_COMMAND"' ERR
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/mise-brew-source-builds.XXXXXX")
@@ -40,8 +42,10 @@ jq_bin=$MISEBREW_PREFIX/opt/jq/bin/jq
 if [[ $(uname) == Darwin ]]; then
   otool -L "$jq_bin"
   otool -L "$jq_bin" | grep -q "$MISEBREW_PREFIX/opt/oniguruma/lib/libonig"
-  otool -L "$jq_bin" | grep -q "$MISEBREW_PREFIX/opt/jq/lib/libjq" || otool -L "$jq_bin" | grep -q "@rpath/libjq"
-  ! otool -L "$jq_bin" | grep -q "$work/tmp\|/private/tmp/jq-"
+  # Keg#fix_dynamic_linkage keeps absolute names outside the build directory,
+  # so bin/jq names libjq by the Cellar path libtool linked it with
+  otool -L "$jq_bin" | grep -Eq "$MISEBREW_PREFIX/(Cellar/jq/[^/]+|opt/jq)/lib/libjq|@rpath/libjq"
+  ! otool -L "$jq_bin" | grep -Eq "$work/tmp|/private/tmp/"
   otool -D "$MISEBREW_PREFIX/opt/jq/lib/libjq.dylib" | tail -1 | grep -q "$MISEBREW_PREFIX/opt/jq/lib/libjq"
   codesign --verify "$jq_bin"
 else
