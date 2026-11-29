@@ -10,7 +10,10 @@ set -Eeuo pipefail
 trap 'echo "::error file=test/source-builds.sh,line=$LINENO::source-builds.sh failed at line $LINENO: $BASH_COMMAND"' ERR
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-work=$(mktemp -d "${TMPDIR:-/tmp}/mise-brew-source-builds.XXXXXX")
+tmp=${TMPDIR:-/tmp}
+# macOS's TMPDIR ends in /: a // in the prefix would never match the clean
+# paths mise-brew writes into binaries
+work=$(mktemp -d "${tmp%/}/mise-brew-source-builds.XXXXXX")
 export MISE_DATA_DIR=$work/data MISE_CONFIG_DIR=$work/config MISE_CACHE_DIR=$work/cache MISE_STATE_DIR=$work/state
 export MISE_GLOBAL_CONFIG_FILE=$work/config/config.toml MISE_YES=1
 export MISEBREW_PREFIX=$work/prefix MISEBREW_REPOSITORY=$work/prefix/Homebrew
